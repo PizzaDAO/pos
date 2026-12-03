@@ -19,6 +19,8 @@ import { isCardReady } from "@/lib/payments/connect";
 import { onlineRailAvailable } from "@/lib/payments/online-rails";
 import { onlinePaymentAllowed } from "@/lib/shop/training-online";
 import { giftCardsEnabled } from "@/lib/giftcards/limits";
+import type { MenuAllergens } from "@/lib/allergens/display";
+import { menuAllergens, readAllergenDisplay } from "@/lib/allergens/load";
 
 export interface ShopResponse {
   location: Location;
@@ -36,6 +38,8 @@ export interface ShopResponse {
   giftCards?: boolean;
   /** Training/demo banner copy; null/absent on a live store (display only). */
   demo?: string | null;
+  /** Published allergens; absent unless the owner turned display on (W6). */
+  allergens?: MenuAllergens;
 }
 
 /** The storefront's location by (tenant slug, location slug), once per request. */
@@ -53,18 +57,29 @@ export async function loadStorefrontPayload(
 ): Promise<ShopResponse> {
   const driver = getPosDriver();
 
-  const [menu, settings, paymentSettings, cardReady] = await Promise.all([
-    driver.getMenu(location.tenant_id, location.id),
-    driver.getStoreSettings(location.tenant_id, location.id),
-    driver.getPaymentSettings(location.tenant_id, location.id),
-    // Server-computed card-readiness only (never the account id): lets the
-    // storefront hide Card when it would be refused. Always true when simulated.
-    isCardReady(location.tenant_id),
-  ]);
+  const [menu, settings, paymentSettings, cardReady, allergenSetting] =
+    await Promise.all([
+      driver.getMenu(location.tenant_id, location.id),
+      driver.getStoreSettings(location.tenant_id, location.id),
+      driver.getPaymentSettings(location.tenant_id, location.id),
+      // Server-computed card-readiness only (never the account id): lets the
+      // storefront hide Card when it would be refused. Always true when simulated.
+      isCardReady(location.tenant_id),
+      readAllergenDisplay(driver, location.tenant_id, location.id),
+    ]);
+  // Absent unless the owner turned allergen display on (W6).
+  const allergens = await menuAllergens(
+    driver,
+    location.tenant_id,
+    location.id,
+    menu,
+    allergenSetting,
+  );
 
   return {
     location,
     menu,
+    ...(allergens ? { allergens } : {}),
     settings,
     paymentSettings,
     // A rail the training gate refuses (simulated on a live database, audit

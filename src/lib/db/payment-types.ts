@@ -431,6 +431,43 @@ export interface AllergenPublicationRecord {
   published_at: string;
 }
 
+/** The latest allergen publication of a tenant with its rows. */
+export interface LatestAllergens {
+  publication: AllergenPublicationRecord;
+  rows: AllergenRow[];
+}
+
+/**
+ * Per-location storefront allergen display (`location_allergen_display`). Off
+ * unless an owner turned it on after accepting the disclaimer whose version is
+ * `disclaimer_version` (who and when below).
+ */
+export interface AllergenDisplaySetting {
+  tenant_id: string;
+  location_id: string;
+  enabled: boolean;
+  disclaimer_version: string | null;
+  accepted_at: string | null;
+  accepted_by_user_id: string | null;
+  accepted_by_staff_id: string | null;
+  accepted_by_label: string | null;
+  updated_at: string;
+}
+
+/** A change to {@link AllergenDisplaySetting}. Turning on carries an acceptance. */
+export type AllergenDisplayChange =
+  | { enabled: false }
+  | {
+      enabled: true;
+      acceptance: {
+        disclaimer_version: string;
+        accepted_at: string;
+        accepted_by_user_id: string | null;
+        accepted_by_staff_id: string | null;
+        accepted_by_label: string;
+      };
+    };
+
 export type AllergenPublishResult =
   | { outcome: "ok" | "replay"; publication: AllergenPublicationRecord }
   | { outcome: "conflict" }

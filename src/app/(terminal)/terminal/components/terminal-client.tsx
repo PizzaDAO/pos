@@ -514,6 +514,7 @@ export function TerminalClient({
           editing={editingLine ?? undefined}
           soldOut={soldOut}
           defaultSizeName={defaultSizeName}
+          allergens={data?.allergens}
           onCancel={() => {
             setBuilderItem(null);
             setEditingLine(null);

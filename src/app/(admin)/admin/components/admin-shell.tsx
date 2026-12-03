@@ -55,6 +55,10 @@ const MenuManager = dynamic(
   () => import("./menu-manager").then((m) => m.MenuManager),
   { loading: PanelFallback },
 );
+const AllergenDisplay = dynamic(
+  () => import("./allergen-display").then((m) => m.AllergenDisplay),
+  { loading: PanelFallback },
+);
 const InventoryManager = dynamic(
   () => import("./inventory-manager").then((m) => m.InventoryManager),
   { loading: PanelFallback },
@@ -294,7 +298,10 @@ export function AdminShell({
 
       <main id="main-content" className="mx-auto max-w-6xl px-4 py-6">
         {tab === "menu" && locationId && (
-          <MenuManager tenantId={tenantId} locationId={locationId} />
+          <div className="space-y-6">
+            <MenuManager tenantId={tenantId} locationId={locationId} />
+            <AllergenDisplay tenantId={tenantId} locationId={locationId} />
+          </div>
         )}
         {tab === "inventory" && locationId && (
           <InventoryManager tenantId={tenantId} locationId={locationId} />

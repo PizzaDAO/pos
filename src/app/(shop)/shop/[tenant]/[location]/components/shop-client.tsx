@@ -275,6 +275,7 @@ export function ShopClient({
           item={builderItem}
           currency={currency}
           editing={editingLine ?? undefined}
+          allergens={data.allergens}
           onCancel={() => {
             setBuilderItem(null);
             setEditingLine(null);
