@@ -25,6 +25,12 @@ vi.mock("@/lib/auth/api", () => ({
 }));
 
 import { POST as paymentsPOST } from "@/app/api/payments/route";
+import { requirePaymentRail } from "@/lib/payments/registry";
+import {
+  getOrderBalance,
+  OrderNotPayableError,
+  takePayment,
+} from "@/lib/payments/service";
 
 const TENANT = "10000000-0000-0000-0000-000000000001";
 const LOCATION = "10000000-0000-0000-0000-000000000101";
@@ -95,6 +101,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.unstubAllEnvs();
+  vi.restoreAllMocks();
 });
 
 describe("in-store tenders on an order that can no longer be paid", () => {
@@ -131,5 +138,54 @@ describe("in-store tenders on an order that can no longer be paid", () => {
     );
     expect(res.status).toBe(201);
     expect((await res.json()).orderStatus).toBe("paid");
+  });
+
+  // The route checked the order, then another till voided it while the rail's
+  // network call ran: the tender is still refused, on a fresh read before save.
+  for (const rail of ["cash", "crypto_onchain_usdc", "crypto_coinbase"]) {
+    it(`${rail}: voided between the route check and the save -> 409, nothing saved`, async () => {
+      const orderId = await seedInStore("placed");
+      const r = requirePaymentRail(
+        rail as Parameters<typeof requirePaymentRail>[0],
+      );
+      const real = r.createCharge.bind(r);
+      vi.spyOn(r, "createCharge").mockImplementation(async (req) => {
+        await getPosDriver().updateOrderStatus(orderId, "voided");
+        return real(req);
+      });
+      const paymentId = `race-${rail}`;
+      const res = await paymentsPOST(
+        payReq(orderId, { paymentId, rail, cashTenderedCents: 5000 }),
+      );
+      expect(res.status).toBe(409);
+      expect((await res.json()).code).toBe("order_not_payable");
+      // Nothing live: cash is not written; an open crypto request is kept as
+      // a canceled row.
+      const saved = await getPosDriver().getPayment(paymentId);
+      if (rail === "cash") expect(saved).toBeNull();
+      else expect(saved?.status).toBe("canceled");
+      expect(
+        await getOrderBalance((await getPosDriver().getOrder(orderId))!),
+      ).toBe(2056);
+      expect((await getPosDriver().getOrder(orderId))!.status).toBe("voided");
+    });
+  }
+
+  it("the service refuses a voided order for any caller", async () => {
+    const orderId = await seedInStore("voided");
+    await expect(
+      takePayment({
+        paymentId: "svc-voided",
+        orderId,
+        tenantId: TENANT,
+        locationId: LOCATION,
+        rail: "cash",
+        amountCents: 2056,
+        tipCents: 0,
+        currency: "USD",
+        cashTenderedCents: 2056,
+      }),
+    ).rejects.toBeInstanceOf(OrderNotPayableError);
+    expect(await getPosDriver().getPayment("svc-voided")).toBeNull();
   });
 });

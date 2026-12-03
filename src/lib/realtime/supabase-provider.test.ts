@@ -203,4 +203,20 @@ describe("KDS channel health (P1-3)", () => {
     expect(fetcher.mock.calls.length).toBe(calls);
     expect(() => stop()).not.toThrow();
   });
+
+  it("gives every channel a unique name (remount, re-created channel)", async () => {
+    const fetcher = vi.fn(async () => ({}));
+    const a = subscribeKds(fetcher);
+    a.stop();
+    const b = subscribeKds(fetcher);
+    await flush();
+    fake.channels[1]!.status!("CLOSED");
+    await flush(2000);
+    b.stop();
+    const names = fake.channels.map((c) => c.name);
+    expect(names).toHaveLength(3);
+    expect(new Set(names).size).toBe(3);
+    for (const n of names)
+      expect(n.startsWith("realtime:kds:t1:loc1:")).toBe(true);
+  });
 });

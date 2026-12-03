@@ -17,6 +17,7 @@
 import { NextResponse } from "next/server";
 import { getPosDriver } from "@/lib/db";
 import { refreshDelivery } from "@/lib/delivery/service";
+import { captureError } from "@/lib/observability";
 
 export const runtime = "nodejs";
 
@@ -42,8 +43,19 @@ export async function GET(request: Request) {
 
   let delivery = await driver.getDeliveryForOrder(orderId);
   // Pull live provider state when there's a dispatched delivery to track.
+  // A provider error or timeout (DoorDash brown-out) falls back to the stored
+  // record: the tracker keeps working instead of getting a 500.
   if (delivery) {
-    delivery = (await refreshDelivery(delivery.id)) ?? delivery;
+    const stored = delivery;
+    delivery =
+      (await refreshDelivery(stored.id).catch((err) => {
+        captureError(err, {
+          scope: "track-refresh-delivery",
+          orderId,
+          deliveryId: stored.id,
+        });
+        return null;
+      })) ?? stored;
   }
 
   return NextResponse.json(

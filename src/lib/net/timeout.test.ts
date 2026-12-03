@@ -14,8 +14,18 @@ import {
 } from "@/lib/payments/providers/coinbase-client";
 import { getBlockNumber } from "@/lib/payments/providers/base-provider";
 import { DEMO_LOCATION_DOWNTOWN_ID, DEMO_TENANT_ID } from "@/lib/db";
+import { doorDashDriveProvider } from "@/lib/delivery/providers/doordash-drive";
+import { requirePaymentRail } from "@/lib/payments/registry";
+import "@/lib/payments/rails";
+
+const captureError = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/observability", async (orig) => ({
+  ...(await orig<typeof import("@/lib/observability")>()),
+  captureError,
+}));
 
 afterEach(() => {
+  captureError.mockReset();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
 });
@@ -141,5 +151,120 @@ describe("every inline upstream call carries a timeout signal", () => {
       }),
     ).rejects.toBeInstanceOf(UpstreamTimeoutError);
     expect(signals[0]).toBeInstanceOf(AbortSignal);
+  });
+});
+
+describe("recovering / logging after a timeout", () => {
+  const addr = {
+    line1: "9 Elm St",
+    city: "Springfield",
+    region: "NY",
+    postalCode: "10001",
+    country: "US",
+  };
+  const ctx = {
+    tenantId: DEMO_TENANT_ID,
+    locationId: DEMO_LOCATION_DOWNTOWN_ID,
+    idempotencyKey: "k",
+  };
+  function doordashEnv() {
+    vi.stubEnv("DOORDASH_DEVELOPER_ID", "dev");
+    vi.stubEnv("DOORDASH_KEY_ID", "key");
+    vi.stubEnv(
+      "DOORDASH_SIGNING_SECRET",
+      Buffer.from("secret").toString("base64"),
+    );
+  }
+  const timeout = () => {
+    throw new DOMException("The operation timed out.", "TimeoutError");
+  };
+
+  it("DoorDash: an accept that timed out is recovered by looking the delivery up", async () => {
+    doordashEnv();
+    const urls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        urls.push(url);
+        if (url.includes("/accept")) timeout();
+        return new Response(
+          JSON.stringify({
+            external_delivery_id: "q-1",
+            delivery_status: "enroute_to_pickup",
+            tracking_url: "https://track.test/q-1",
+          }),
+          { status: 200 },
+        );
+      }),
+    );
+    const d = await doorDashDriveProvider.dispatch({
+      context: ctx,
+      orderId: "o-1",
+      pickup: addr,
+      dropoff: addr,
+      quoteId: "q-1",
+    });
+    expect(d.deliveryId).toBe("q-1");
+    expect(d.trackingRef).toBe("https://track.test/q-1");
+    expect(urls[1]).toContain("/drive/v2/deliveries/q-1");
+    expect(captureError).toHaveBeenCalledWith(
+      expect.any(UpstreamTimeoutError),
+      expect.objectContaining({ scope: "doordash-accept-recovered" }),
+    );
+  });
+
+  it("DoorDash: when the lookup fails too, the accept error is logged and thrown", async () => {
+    doordashEnv();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url.includes("/accept")) timeout();
+        return new Response("not found", { status: 404 });
+      }),
+    );
+    await expect(
+      doorDashDriveProvider.dispatch({
+        context: ctx,
+        orderId: "o-2",
+        pickup: addr,
+        dropoff: addr,
+        quoteId: "q-2",
+      }),
+    ).rejects.toBeInstanceOf(UpstreamTimeoutError);
+    expect(captureError).toHaveBeenCalledWith(
+      expect.any(UpstreamTimeoutError),
+      expect.objectContaining({
+        scope: "doordash-accept-unrecovered",
+        quoteId: "q-2",
+        timedOut: true,
+      }),
+    );
+  });
+
+  it("Coinbase: a charge-create timeout is logged (ids only) and rethrown", async () => {
+    vi.stubEnv("COINBASE_COMMERCE_API_KEY", "secret-api-key");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => timeout()),
+    );
+    await expect(
+      requirePaymentRail("crypto_coinbase").createCharge({
+        context: { ...ctx, connectAccountId: null, idempotencyKey: "pay-1" },
+        amount: { amount: 1000, currency: "USD" },
+        capture: true,
+        metadata: { order_id: "o-3" },
+      }),
+    ).rejects.toBeInstanceOf(UpstreamTimeoutError);
+    expect(captureError).toHaveBeenCalledWith(
+      expect.any(UpstreamTimeoutError),
+      expect.objectContaining({
+        scope: "coinbase-create-timeout",
+        orderId: "o-3",
+        paymentId: "pay-1",
+      }),
+    );
+    expect(JSON.stringify(captureError.mock.calls)).not.toContain(
+      "secret-api-key",
+    );
   });
 });

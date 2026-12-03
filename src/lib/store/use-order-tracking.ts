@@ -61,10 +61,37 @@ export function trackingBackoff(intervalMs: number): number[] {
   return [1, 1, 2, 2, 3.75].map((k) => Math.round(intervalMs * k));
 }
 
+/** Poll interval once the order (and its delivery) can no longer change much. */
+export const TRACKING_FINISHED_INTERVAL_MS = 60_000;
+
+const FINISHED_ORDER_STATUSES: readonly string[] = [
+  "completed",
+  "voided",
+  "abandoned",
+  "refunded",
+];
+const FINISHED_DELIVERY_STATUSES: readonly string[] = [
+  "delivered",
+  "canceled",
+  "failed",
+];
+
+/**
+ * True once tracking has nothing left to show: the order is terminal and its
+ * delivery (if any) is too. The tracker then drops to a 60 s poll instead of
+ * hitting /api/shop/track (and the delivery provider) every 15 s forever.
+ */
+export function isTrackingFinished(d: TrackResponse | null): boolean {
+  if (!d) return false;
+  if (!FINISHED_ORDER_STATUSES.includes(d.order.status)) return false;
+  return !d.delivery || FINISHED_DELIVERY_STATUSES.includes(d.delivery.status);
+}
+
 export function useOrderTracking(orderId: string, intervalMs = 4000) {
   const [data, setData] = useState<TrackResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [lastUpdated, setLastUpdated] = useState<string | null>(null);
+  const finished = isTrackingFinished(data);
 
   useEffect(() => {
     const provider = getRealtimeProvider();
@@ -76,15 +103,17 @@ export function useOrderTracking(orderId: string, intervalMs = 4000) {
         setLastUpdated(snapshot.at);
         setLoading(false);
       },
-      {
-        intervalMs,
-        backoffMs: trackingBackoff(intervalMs),
-        // serverTime changes on every response; the order + delivery do not.
-        changeKey: (d) => JSON.stringify([d.order, d.delivery]),
-      },
+      finished
+        ? { intervalMs: TRACKING_FINISHED_INTERVAL_MS }
+        : {
+            intervalMs,
+            backoffMs: trackingBackoff(intervalMs),
+            // serverTime changes on every response; the order + delivery do not.
+            changeKey: (d) => JSON.stringify([d.order, d.delivery]),
+          },
     );
     return unsubscribe;
-  }, [orderId, intervalMs]);
+  }, [orderId, intervalMs, finished]);
 
   return { data, loading, lastUpdated };
 }

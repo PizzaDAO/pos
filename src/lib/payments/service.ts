@@ -30,6 +30,7 @@ import { recordAudit } from "@/lib/security/audit";
 import { cancelCoinbaseCharge } from "./providers/coinbase-client";
 import { finalizeOnlinePayment } from "@/lib/shop/finalize";
 import { deriveTenderId } from "./ids";
+import { UNPAYABLE_ORDER_STATUSES } from "@/lib/giftcards/order-math";
 import {
   baseRefundedCents,
   coveringBaseCents,
@@ -94,6 +95,26 @@ export class CashUnderTenderError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "CashUnderTenderError";
+  }
+}
+
+/**
+ * The order is voided / refunded / abandoned: it takes no new tender (maps to
+ * HTTP 409 `order_not_payable`). Checked before the rail is called AND on a
+ * fresh read right before the tender is saved, so a void that lands while the
+ * rail's network call runs still wins (audit 2026-11-18 pos P1-4).
+ */
+export class OrderNotPayableError extends Error {
+  readonly code = "order_not_payable";
+  constructor(readonly status: string) {
+    super("This order can no longer be paid.");
+    this.name = "OrderNotPayableError";
+  }
+}
+
+function assertOrderPayable(order: Pick<Order, "status">): void {
+  if (UNPAYABLE_ORDER_STATUSES.includes(order.status)) {
+    throw new OrderNotPayableError(order.status);
   }
 }
 
@@ -278,7 +299,10 @@ export async function takePaymentDetailed(
 
   // Paid by the marketplace: never takes a tender, whatever route got here.
   const target = await driver.getOrder(input.orderId);
-  if (target) assertTakesPayment(target);
+  if (target) {
+    assertTakesPayment(target);
+    assertOrderPayable(target);
+  }
 
   // Cash must be covered by what was handed over: a short tender is never booked
   // as the full amount (it would leave the drawer short and the order "paid").
@@ -364,6 +388,41 @@ export async function takePaymentDetailed(
     created_at: nowIso(),
     updated_at: nowIso(),
   };
+
+  // Re-check on a FRESH read: the order may have been voided while the rail's
+  // network call ran (two tills). Nothing is saved; an open provider object
+  // (card intent, Coinbase charge) is closed. Money a real rail already took
+  // is still recorded (below), so the late-payment flow can surface it.
+  const fresh = await driver.getOrder(input.orderId);
+  const moneyMoved =
+    (payment.status === "captured" || payment.status === "authorized") &&
+    !payment.simulated &&
+    payment.rail !== "cash";
+  if (fresh && UNPAYABLE_ORDER_STATUSES.includes(fresh.status) && !moneyMoved) {
+    // An open provider object (card intent, Coinbase charge, USDC request) is
+    // closed and kept as a `canceled` row, so it stays traceable; a tender that
+    // moved no money (cash, simulated) is simply not written.
+    if (payment.status === "pending" || payment.status === "requires_action") {
+      await cancelTenderOnProvider(payment).catch((err) =>
+        captureError(err, {
+          scope: "cancel-tender-provider",
+          paymentId: payment.id,
+          orderId: payment.order_id,
+          rail: payment.rail,
+        }),
+      );
+      await driver
+        .upsertPayment({ ...payment, status: "canceled" })
+        .catch((err) =>
+          captureError(err, {
+            scope: "unpayable-tender-record",
+            paymentId: payment.id,
+            orderId: payment.order_id,
+          }),
+        );
+    }
+    throw new OrderNotPayableError(fresh.status);
+  }
 
   let saved: Payment;
   try {

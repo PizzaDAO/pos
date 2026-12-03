@@ -24,7 +24,16 @@ export async function applyShopGiftCard(orderId: string, code: string): Promise<
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ orderId, code }),
   });
-  const data = (await res.json().catch(() => ({}))) as Partial<AppliedGiftCard> & { error?: string };
+  const data = (await res.json().catch(() => ({}))) as Partial<AppliedGiftCard> & {
+    error?: string;
+    code?: string;
+  };
+  // `tip_due`: what is left is (almost) all tip, which a gift card cannot carry
+  // (audit P1-5). Not an error: the order is still unpaid, so checkout goes on
+  // to the card form for the rest.
+  if (res.status === 409 && data.code === "tip_due") {
+    return { orderStatus: "awaiting_payment", balanceCents: data.balanceCents ?? 0 };
+  }
   if (!res.ok) throw new Error(data.error ?? "Could not apply the gift card.");
   return { orderStatus: data.orderStatus as OrderStatus, balanceCents: data.balanceCents ?? 0 };
 }

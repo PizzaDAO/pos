@@ -35,6 +35,7 @@ import {
   CashUnderTenderError,
   PaymentConflictError,
   takePaymentDetailed,
+  OrderNotPayableError,
   deriveOnlineTender,
   cancelPendingTender,
   cancelSupersededTenders,
@@ -530,6 +531,24 @@ export async function POST(request: Request) {
       err instanceof LiveTenderConflictError
     ) {
       return NextResponse.json({ error: err.message }, { status: 409 });
+    }
+    // Voided / abandoned while the tender was being taken (P1-4 race).
+    if (err instanceof OrderNotPayableError) {
+      const expired =
+        isOnline && (err.status === "abandoned" || err.status === "voided");
+      return NextResponse.json(
+        expired
+          ? {
+              error: "This checkout expired. Please start again.",
+              code: "checkout_abandoned",
+            }
+          : {
+              error: err.message,
+              code: err.code,
+              orderStatus: err.status,
+            },
+        { status: 409 },
+      );
     }
     // A crypto provider (Coinbase / Base RPC) did not answer in time (P1-7).
     if (err instanceof UpstreamTimeoutError) {
