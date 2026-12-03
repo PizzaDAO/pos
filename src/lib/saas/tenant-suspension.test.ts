@@ -172,7 +172,7 @@ describe("hub, marketplace and printers refuse a platform-suspended tenant (revi
     expect(await res.text()).toContain("suspended");
   });
 
-  it("a marketplace order is refused with code suspended (route maps it to 410)", async () => {
+  it("a marketplace order is refused with code suspended (route maps it to 409)", async () => {
     const { ingestMarketplaceWebhook } =
       await import("@/lib/marketplace/service");
     const { buildSimulatedOrder, signSimulatedWebhook } =

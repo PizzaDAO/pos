@@ -87,8 +87,8 @@ export function ResendClaimForm({
   if (state === "sent") {
     return (
       <p role="status">
-        If a business is waiting for {email}, a new link is on its way. Open it
-        on this device.
+        If a business is waiting for {email}, a new link is on its way. It works
+        on any device; it signs you in and brings you back here.
       </p>
     );
   }

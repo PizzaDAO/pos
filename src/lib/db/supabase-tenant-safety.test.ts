@@ -62,7 +62,11 @@ function fakeClient() {
         filters.push((r) => v.includes(r[c])),
         q
       );
-      q.order = () => q;
+      let sortBy: { col: string; asc: boolean } | null = null;
+      q.order = (col: string, o?: { ascending?: boolean }) => (
+        (sortBy = { col, asc: o?.ascending !== false }),
+        q
+      );
       q.limit = (n: number) => ((lim = n), q);
       q.maybeSingle = () => ((single = true), q);
       q.single = () => ((single = true), q);
@@ -86,9 +90,15 @@ function fakeClient() {
           }
           data = single ? insertRows[0] : insertRows;
         } else {
-          const rows = t
-            .filter((r) => filters.every((f) => f(r)))
-            .slice(0, lim);
+          const matched = t.filter((r) => filters.every((f) => f(r)));
+          if (sortBy) {
+            const { col, asc } = sortBy;
+            matched.sort(
+              (a, b) =>
+                String(a[col]).localeCompare(String(b[col])) * (asc ? 1 : -1),
+            );
+          }
+          const rows = matched.slice(0, lim);
           data = single ? (rows[0] ?? null) : rows;
         }
         return Promise.resolve({ data, error: null }).then(res, rej);
@@ -303,5 +313,34 @@ describe("review fixes (P2-3, P2-7, pending owner)", () => {
       "cancelled",
     );
     expect(tables.tenants.find((t) => t.id === "live")?.status).toBe("active");
+  });
+});
+
+describe("P2-c: listPendingOwnerClaims is newest first", () => {
+  it("orders by created_at descending", async () => {
+    tables.tenants = [
+      {
+        id: "a",
+        status: "suspended",
+        pending_owner_email: "o@x.co",
+        created_at: "2026-12-01T00:00:00Z",
+      },
+      {
+        id: "b",
+        status: "suspended",
+        pending_owner_email: "o@x.co",
+        created_at: "2026-12-03T00:00:00Z",
+      },
+      {
+        id: "c",
+        status: "suspended",
+        pending_owner_email: "o@x.co",
+        created_at: "2026-12-02T00:00:00Z",
+      },
+    ];
+    const driver = createSupabaseDriver({ url: "http://x", key: "k" });
+    expect(
+      (await driver.listPendingOwnerClaims("o@x.co")).map((t) => t.id),
+    ).toEqual(["b", "c", "a"]);
   });
 });

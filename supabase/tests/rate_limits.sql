@@ -1,5 +1,5 @@
 -- ============================================================================
--- Checks for 20261204000000_rate_limits (run by scripts/pglite-migrate.mjs after
+-- Checks for 20261204000700_rate_limits (run by scripts/pglite-migrate.mjs after
 -- the migrations + seed): rate_limit_hit counts atomically per key, resets an
 -- elapsed window, prunes, rejects bad input, and is service_role only.
 -- Raises on the first failed expectation; rolled back at the end.

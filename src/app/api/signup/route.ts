@@ -192,9 +192,17 @@ export async function POST(request: Request) {
     // per IP and per email; the answer is the same whether or not a claim was
     // pending (the email itself goes only to that address).
     const email = typeof body.email === "string" ? body.email.trim() : "";
-    const limited = await enforceSharedRateLimit(request, "auth", {
-      keys: [email ? `resend:${email}` : null],
-    });
+    const limited =
+      (await enforceSharedRateLimit(request, "auth", {
+        keys: [email ? `resend:${email}` : null],
+      })) ??
+      // Plus 3 resends an hour per target email, from any IP (review P2-b).
+      (email
+        ? await enforceSharedRateLimit(request, "claimResend", {
+            keys: [email],
+            perIp: false,
+          })
+        : null);
     if (limited) return limited;
     if (!isEmail(email)) {
       return NextResponse.json(

@@ -7,7 +7,7 @@
  * tracking) the count lives in ONE store instead:
  *
  *   - **Postgres** in real mode: `public.rate_limit_hit(p_key, p_window_ms)`
- *     (migration 20261204000000_rate_limits.sql) does an atomic upsert of the
+ *     (migration 20261204000700_rate_limits.sql) does an atomic upsert of the
  *     key's counter and prunes expired rows. service_role only. No new service.
  *   - **Memory** otherwise (zero-env dev/CI): {@link MemoryRateLimitStore}, the
  *     same fixed-window semantics in-process.

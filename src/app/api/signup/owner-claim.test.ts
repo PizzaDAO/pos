@@ -304,3 +304,26 @@ describe("review fixes for #63", () => {
     expect((await driver.getTenant(fresh.id))?.status).toBe("suspended");
   });
 });
+
+describe("re-review fixes", () => {
+  it("P2-b: resend_claim allows 3 an hour per email, from any IP", async () => {
+    const { MemoryRateLimitStore, SharedRateLimiter } =
+      await import("@/lib/security/shared-rate-limit");
+    const { RateLimiter } = await import("@/lib/security/rate-limit");
+    const { enforceSharedRateLimit } = await import("@/lib/security/http");
+    const limiter = new SharedRateLimiter(
+      new MemoryRateLimitStore(),
+      new RateLimiter(),
+    );
+    const hit = (ip: string) =>
+      enforceSharedRateLimit(
+        new Request("http://x", { headers: { "x-forwarded-for": ip } }),
+        "claimResend",
+        { keys: ["owner@example.com"], perIp: false, limiter, force: true },
+      );
+    expect(await hit("1.1.1.1")).toBeNull();
+    expect(await hit("2.2.2.2")).toBeNull();
+    expect(await hit("3.3.3.3")).toBeNull();
+    expect((await hit("4.4.4.4"))?.status).toBe(429);
+  });
+});

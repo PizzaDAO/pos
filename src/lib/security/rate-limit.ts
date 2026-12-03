@@ -121,6 +121,8 @@ export const RATE_LIMIT_RULES = {
    * Per-staff lockout still bounds guessing (begin_pin_attempt).
    */
   pinIp: { limit: 120, windowMs: 60_000 } satisfies RateLimitRule,
+  /** "Resend the claim email", per target email: 3 an hour. */
+  claimResend: { limit: 3, windowMs: 3_600_000 } satisfies RateLimitRule,
   /** Order creation — high ceiling (a busy terminal places many). */
   orders: { limit: 60, windowMs: 60_000 } satisfies RateLimitRule,
   /** Payment capture / refund — moderate. */

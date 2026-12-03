@@ -52,6 +52,8 @@ export interface RateLimitOptions {
    * keeps the plain per-IP key.
    */
   ipScope?: string | null;
+  /** false: limit only on `keys`, not per IP (a per-target budget). */
+  perIp?: boolean;
 }
 
 /**
@@ -83,9 +85,13 @@ function identitiesFor(
 ): string[] {
   const ip = clientIp(request.headers);
   return [
-    options.ipScope
-      ? `${bucket}:ip:${ip}:scope:${options.ipScope}`
-      : `${bucket}:ip:${ip}`,
+    ...(options.perIp === false
+      ? []
+      : [
+          options.ipScope
+            ? `${bucket}:ip:${ip}:scope:${options.ipScope}`
+            : `${bucket}:ip:${ip}`,
+        ]),
     ...(options.keys ?? [])
       .filter((k): k is string => typeof k === "string" && k.length > 0)
       .map((k) => `${bucket}:key:${k.toLowerCase()}`),

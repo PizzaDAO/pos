@@ -5,12 +5,14 @@
  */
 import { describe, expect, it, vi } from "vitest";
 
+const state = vi.hoisted(() => ({ user: null as { id: string } | null }));
 vi.mock("@/lib/auth/supabase-server", () => ({
   getServerSupabase: async () => ({
     auth: {
       exchangeCodeForSession: async () => ({
         error: { message: "code verifier missing" },
       }),
+      getUser: async () => ({ data: { user: state.user } }),
     },
   }),
   isSupabaseAuthConfigured: () => true,
@@ -40,5 +42,20 @@ describe("GET /auth/callback with an unusable code", () => {
     );
     const loc = new URL(res.headers.get("location")!);
     expect(loc.searchParams.get("redirect")).toBeNull();
+  });
+});
+
+describe("GET /auth/callback when already signed in (review P1-a)", () => {
+  it("goes straight to the safe destination instead of /login", async () => {
+    state.user = { id: "u1" };
+    const claim = "/signup/claim?token=abc.def";
+    const res = await GET(
+      new Request(
+        `https://pos.example/auth/callback?code=x&redirect=${encodeURIComponent(claim)}`,
+      ),
+    );
+    const loc = new URL(res.headers.get("location")!);
+    expect(loc.pathname + loc.search).toBe(claim);
+    state.user = null;
   });
 });

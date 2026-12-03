@@ -11,9 +11,12 @@
  *   1. `signOwnerClaimToken(tenantId, email)`: an HMAC capability bound to
  *      the tenant AND the email, valid {@link CLAIM_TTL_MS}.
  *   2. `ownerClaimMailer.send(...)` emails a sign-in magic link through the
- *      SAME path production already uses for magic links (Supabase Auth
- *      `signInWithOtp`, as /api/shop/auth/magic-link does). The link returns
- *      through /auth/callback to /signup/claim?token=…
+ *      SAME Supabase Auth `signInWithOtp` + email template production already
+ *      uses, but as an IMPLICIT-flow (non-PKCE) link: a PKCE link only works
+ *      in the browser that holds the verifier cookie, and this one is sent
+ *      from `after()` (no cookie can be set) to someone who may open it on any
+ *      device. The link lands on /auth/confirm, which stores the session from
+ *      the URL fragment and goes on to /signup/claim?token=…
  *   3. /signup/claim shows the business name; the signed-in user confirms, and
  *      POST /api/signup { action: "claim_owner", token } creates the owner
  *      membership only if the session's email is the token's email and the
@@ -24,7 +27,8 @@
  */
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { signingSecret } from "./signing-secret";
-import { getServerSupabase, isSupabaseAuthConfigured } from "./supabase-server";
+import { createClient } from "@supabase/supabase-js";
+import { isSupabaseAuthConfigured } from "./supabase-server";
 import { after, NextResponse } from "next/server";
 import { captureError } from "@/lib/observability";
 import { getPosDriver } from "@/lib/db";
@@ -34,6 +38,9 @@ import { isPlatformBlocked } from "@/lib/saas/tenant-status";
 export const CLAIM_TTL_MS = 72 * 60 * 60 * 1000;
 
 export const OWNER_CLAIM_PATH = "/signup/claim";
+
+/** Landing page of implicit-flow (non-PKCE) magic links. */
+export const AUTH_CONFIRM_PATH = "/auth/confirm";
 
 function mac(payload: string): string | null {
   const key = signingSecret();
@@ -114,11 +121,23 @@ export const ownerClaimMailer = {
   }): Promise<{ sent: boolean }> {
     if (!isSupabaseAuthConfigured()) return { sent: false };
     try {
-      const supabase = await getServerSupabase();
-      if (!supabase) return { sent: false };
+      // Cookie-less, implicit-flow client: no PKCE verifier to lose, so the
+      // link signs in on whichever device opens it (review P1-a).
+      const supabase = createClient(
+        process.env.NEXT_PUBLIC_SUPABASE_URL!,
+        process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+        {
+          auth: {
+            flowType: "implicit",
+            persistSession: false,
+            autoRefreshToken: false,
+            detectSessionInUrl: false,
+          },
+        },
+      );
       const token = signOwnerClaimToken(input.tenantId, input.email);
       const origin = input.appUrl.replace(/\/$/, "");
-      const redirectTo = `${origin}/auth/callback?redirect=${encodeURIComponent(ownerClaimPath(token))}`;
+      const redirectTo = `${origin}${AUTH_CONFIRM_PATH}?redirect=${encodeURIComponent(ownerClaimPath(token))}`;
       const { error } = await supabase.auth.signInWithOtp({
         email: input.email.trim(),
         options: { emailRedirectTo: redirectTo },
