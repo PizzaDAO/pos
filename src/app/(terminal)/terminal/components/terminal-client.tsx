@@ -570,9 +570,12 @@ export function TerminalClient({
             setShowSmsOptIn(false);
             setShowStaffSwitch(true);
           }}
-          onDone={() => {
+          onDone={(recordedBy) => {
             setShowSmsOptIn(false);
-            toast({ title: "Signed up for texts", variant: "success" });
+            toast({
+              title: `Signed up for texts, recorded by ${recordedBy}`,
+              variant: "success",
+            });
           }}
           onClose={() => setShowSmsOptIn(false)}
         />

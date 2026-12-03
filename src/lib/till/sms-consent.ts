@@ -21,10 +21,14 @@ import { IN_STORE_SOURCE, TILL_SMS_DISCLOSURE } from "./sms-disclosure";
 export { IN_STORE_SOURCE, TILL_SMS_DISCLOSURE };
 
 export type SmsOptInResult =
-  | { ok: true; customerId: string }
+  | { ok: true; customerId: string; phoneLast4: string }
   | {
       ok: false;
-      code: "STAFF_REQUIRED" | "INVALID_PHONE" | "DISCLOSURE_MISMATCH";
+      code:
+        | "STAFF_REQUIRED"
+        | "INVALID_PHONE"
+        | "DISCLOSURE_MISMATCH"
+        | "NEWER_ON_FILE";
     };
 
 /**
@@ -73,5 +77,17 @@ export async function recordInPersonSmsOptIn(input: {
     externalIds: {},
     country,
   });
-  return { ok: true, customerId: customer.id };
+  // The customer row keeps the newer of two consents (an `at` ahead of this
+  // one, e.g. clock skew): then this opt-in was not stored, and the till must
+  // not say it was.
+  const sms = customer.marketing?.sms;
+  if (
+    !sms?.opt_in ||
+    sms.captured_by !== staff.id ||
+    sms.source !== IN_STORE_SOURCE ||
+    sms.disclosure_version !== TILL_SMS_DISCLOSURE.version
+  ) {
+    return { ok: false, code: "NEWER_ON_FILE" };
+  }
+  return { ok: true, customerId: customer.id, phoneLast4: phone.slice(-4) };
 }

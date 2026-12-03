@@ -219,7 +219,9 @@ export type AuditAction =
   | "order_comp"
   | "order_discount"
   // A location's refund / comp / void approval thresholds changed.
-  | "adjustment_policy_change";
+  | "adjustment_policy_change"
+  // A customer opted in to marketing texts in person at the till.
+  | "sms_opt_in";
 
 
 /**

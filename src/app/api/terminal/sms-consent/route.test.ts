@@ -53,10 +53,14 @@ beforeEach(() => {
 
 describe("POST /api/terminal/sms-consent", () => {
   it("refuses with no staff switched in (no device-login fallback) and records nothing", async () => {
+    const before = (await getPosDriver().listAuditLog(DEMO_TENANT_ID)).length;
     const res = await POST(req(body));
     expect(res.status).toBe(403);
     expect((await res.json()).code).toBe("STAFF_REQUIRED");
     expect(memoryOutbox.rows).toHaveLength(0);
+    expect((await getPosDriver().listAuditLog(DEMO_TENANT_ID)).length).toBe(
+      before,
+    );
   });
 
   it("records the opt-in under the switched-in staff member", async () => {
@@ -68,6 +72,17 @@ describe("POST /api/terminal/sms-consent", () => {
     expect(session).not.toBeNull();
     const res = await POST(req(body, session!.cookie));
     expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true, recordedBy: CASHIER.name });
+    // the till's audit trail: staff id, last 4 of the phone, disclosure version
+    const audit = (await getPosDriver().listAuditLog(DEMO_TENANT_ID)).filter(
+      (e) => e.action === "sms_opt_in",
+    );
+    expect(audit).toHaveLength(1);
+    expect(audit[0]!.actor_user_id).toBe(DEVICE_USER);
+    expect(audit[0]!.detail).toContain(CASHIER.id);
+    expect(audit[0]!.detail).toContain("0177");
+    expect(audit[0]!.detail).not.toContain("555-0177");
+    expect(audit[0]!.detail).toContain(TILL_SMS_DISCLOSURE.version);
     const row = memoryOutbox.rows.find(
       (r) => r.event_type === "customer.created",
     )!;

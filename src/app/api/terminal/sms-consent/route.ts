@@ -14,8 +14,11 @@
 import { NextResponse } from "next/server";
 import { getActiveStaff } from "@/lib/auth/active-staff";
 import { requireTenantAccess } from "@/lib/auth/tenant-guard";
-import { enforceRateLimit, readJsonBody } from "@/lib/security";
-import { recordInPersonSmsOptIn } from "@/lib/till/sms-consent";
+import { enforceRateLimit, readJsonBody, recordAudit } from "@/lib/security";
+import {
+  TILL_SMS_DISCLOSURE,
+  recordInPersonSmsOptIn,
+} from "@/lib/till/sms-consent";
 
 export const runtime = "nodejs";
 
@@ -25,6 +28,10 @@ const ERRORS = {
     error: "Switch in a staff member (PIN) to record a text opt-in.",
   },
   INVALID_PHONE: { status: 422, error: "Enter a valid mobile number." },
+  NEWER_ON_FILE: {
+    status: 409,
+    error: "A newer text preference is already on file for this number.",
+  },
   DISCLOSURE_MISMATCH: {
     status: 409,
     error: "The opt-in wording changed. Reload the till and read it again.",
@@ -76,5 +83,13 @@ export async function POST(request: Request) {
       { status: e.status },
     );
   }
-  return NextResponse.json({ ok: true });
+  // Who took it, the number's last 4 and the wording: the till's own trail
+  // (the consent itself, with the full evidence, is on the customer row).
+  await recordAudit({
+    actor: { id: auth.user.id, label: auth.user.email },
+    action: "sms_opt_in",
+    tenantId: auth.tenantId,
+    detail: `In-person SMS opt-in recorded by staff ${staff!.id} (${staff!.name}); phone ending ${res.phoneLast4}; disclosure ${TILL_SMS_DISCLOSURE.version}.`,
+  });
+  return NextResponse.json({ ok: true, recordedBy: staff!.name });
 }

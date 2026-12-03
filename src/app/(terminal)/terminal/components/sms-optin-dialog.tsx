@@ -23,7 +23,8 @@ export function SmsOptInDialog({
   /** The PIN-switched staff member, or null when no one is switched in. */
   activeStaffName: string | null;
   onSwitchStaff: () => void;
-  onDone: () => void;
+  /** Called with the name of the staff member the server recorded. */
+  onDone: (recordedBy: string) => void;
   onClose: () => void;
 }) {
   const [phone, setPhone] = useState("");
@@ -46,9 +47,12 @@ export function SmsOptInDialog({
           agreed,
         }),
       });
-      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        recordedBy?: string;
+      };
       if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
-      onDone();
+      onDone(data.recordedBy ?? activeStaffName ?? "");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not save the opt-in.");
     } finally {
