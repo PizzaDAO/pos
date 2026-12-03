@@ -7,6 +7,7 @@
  * `index.ts` via `getPosDriver()`.
  */
 import type { OwnerReportBundle } from "@/lib/owner-reports";
+import type { HistoryCursor, HistorySearch, OrderHistoryHead } from "@/lib/orders/history";
 import type {
   AdjustmentPolicy,
   AdjustmentRecord,
@@ -24,6 +25,7 @@ import type {
   Menu,
   LatePaymentMarker,
   Order,
+  OrderChannel,
   OrderFulfillment,
   OrderStatus,
   OrderTotals,
@@ -179,6 +181,26 @@ export interface OrderHeadOptions {
   limit: number;
   /** Default oldest first. */
   newestFirst?: boolean;
+}
+
+/** Filters for {@link PosDriver.listOrderHistory} (all applied in SQL). */
+export interface OrderHistoryOptions {
+  /** Inclusive lower created_at bound (ISO). */
+  from?: string;
+  /** EXCLUSIVE upper created_at bound (ISO). */
+  to?: string;
+  /** Only these channels (omitted = all). */
+  channels?: readonly OrderChannel[];
+  /** Only these statuses (omitted = all but `excludeStatuses`). */
+  statuses?: readonly OrderStatus[];
+  /** Never these statuses. */
+  excludeStatuses?: readonly OrderStatus[];
+  /** Order number / contact name / call-out name / phone (see lib/orders/history). */
+  search?: HistorySearch | null;
+  /** Keyset: only rows strictly after this one, newest first. */
+  before?: HistoryCursor | null;
+  /** 1..200. */
+  limit: number;
 }
 
 export interface PosDriver {
@@ -485,6 +507,18 @@ export interface PosDriver {
    * fields: one query per page. Filters are SQL, not post-filters.
    */
   listOrderHeads(tenantId: string, opts: OrderHeadOptions): Promise<OrderHead[]>;
+
+  /**
+   * One keyset page of a location's order history, NEWEST first by
+   * (created_at, id), header fields only (no item graph). Every filter is SQL
+   * (indexed on tenant, location, channel, created_at): the till's "Orders"
+   * search and its open-orders list (pos.md P1-6, P2-4).
+   */
+  listOrderHistory(
+    tenantId: string,
+    locationId: string,
+    opts: OrderHistoryOptions,
+  ): Promise<OrderHistoryHead[]>;
 
   /** Full order graphs for known ids OF THIS TENANT (filtered in SQL), batch-loaded (order not guaranteed). */
   getOrdersByIds(tenantId: string, ids: string[]): Promise<Order[]>;

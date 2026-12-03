@@ -23,6 +23,7 @@ import {
   Eye,
   Gift,
   LayoutGrid,
+  ListOrdered,
   MapPin,
   Printer,
   Receipt,
@@ -81,6 +82,10 @@ const LatePayments = dynamic(
   () => import("./late-payments").then((m) => m.LatePayments),
   { loading: PanelFallback },
 );
+const OrdersToday = dynamic(
+  () => import("./orders-today").then((m) => m.OrdersToday),
+  { loading: PanelFallback },
+);
 const StuckRefunds = dynamic(
   () => import("./stuck-refunds").then((m) => m.StuckRefunds),
   { loading: PanelFallback },
@@ -118,6 +123,7 @@ type Tab =
   | "locations"
   | "plan"
   | "payments"
+  | "orders"
   | "late"
   | "printers"
   | "giftcards"
@@ -201,6 +207,7 @@ export function AdminShell({
       { id: "locations", label: "Locations", icon: MapPin },
       { id: "plan", label: "Plan", icon: Wallet },
       { id: "payments", label: "Payments", icon: CreditCard },
+      { id: "orders", label: "Orders", icon: ListOrdered },
       { id: "late", label: "Late payments", icon: AlertTriangle },
       { id: "printers", label: "Printers", icon: Printer },
       { id: "giftcards", label: "Gift cards", icon: Gift },
@@ -329,6 +336,13 @@ export function AdminShell({
               locations.find((l) => l.id === locationId)
                 ?.business_day_cutoff_minutes ?? 0
             }
+          />
+        )}
+        {tab === "orders" && locationId && (
+          <OrdersToday
+            key={locationId}
+            tenantId={tenantId}
+            locationId={locationId}
           />
         )}
         {tab === "late" && locationId && (

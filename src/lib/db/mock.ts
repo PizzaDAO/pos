@@ -142,6 +142,12 @@ import { buildStarterMenu } from "@/lib/saas/menu-template";
 import type { ImportChanges } from "@/lib/menu-import/apply";
 import type { MenuSnapshot } from "@/lib/menu-import/types";
 import { seedKitchenOrders } from "./kds-seed";
+import {
+  isBeforeCursor,
+  matchesHistorySearch,
+  newestFirst,
+  type OrderHistoryHead,
+} from "@/lib/orders/history";
 import { buildSalesReport, locationBusinessDate } from "@/lib/reports";
 import { buildOwnerBundle, type OwnerReportBundle } from "@/lib/owner-reports";
 import { refundableParts, tipRefundedCents } from "@/lib/payments/refund-state";
@@ -1465,6 +1471,40 @@ export const mockDriver: PosDriver = {
       )
       .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id))
       .slice(0, Math.min(Math.max(opts.limit, 1), 500));
+  },
+
+  async listOrderHistory(tenantId, locationId, opts): Promise<OrderHistoryHead[]> {
+    ensureKitchenSeed();
+    const limit = Math.min(Math.max(opts.limit, 1), 200);
+    return [...orders.values()]
+      .filter(
+        (o) =>
+          o.tenant_id === tenantId &&
+          o.location_id === locationId &&
+          (!opts.from || o.created_at >= opts.from) &&
+          (!opts.to || o.created_at < opts.to) &&
+          (!opts.channels || opts.channels.includes(o.channel)) &&
+          (!opts.statuses || opts.statuses.includes(o.status)) &&
+          (!opts.excludeStatuses || !opts.excludeStatuses.includes(o.status)) &&
+          (!opts.search || matchesHistorySearch(o, opts.search)) &&
+          (!opts.before || isBeforeCursor(o, opts.before)),
+      )
+      .sort(newestFirst)
+      .slice(0, limit)
+      .map((o) => ({
+        id: o.id,
+        tenant_id: o.tenant_id,
+        location_id: o.location_id,
+        status: o.status,
+        channel: o.channel,
+        currency: o.currency,
+        order_number: o.order_number,
+        totals: { ...o.totals },
+        discount_cents: o.discount_cents,
+        fulfillment: o.fulfillment ? structuredClone(o.fulfillment) : undefined,
+        core_ext: o.core_ext ? structuredClone(o.core_ext) : null,
+        created_at: o.created_at,
+      }));
   },
 
   async listOrderHeads(tenantId, opts) {

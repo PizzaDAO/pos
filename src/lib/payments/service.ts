@@ -151,7 +151,7 @@ export interface TakePaymentInput {
  * on the tender's `tip_cents`, not its base `amount_cents`). Terminal orders have
  * an order tip of 0 (the tip is added per tender), so their due == total.
  */
-export function orderDueCents(order: Order): number {
+export function orderDueCents(order: Pick<Order, "totals">): number {
   return Math.max(0, order.totals.total_cents - (order.totals.tip_cents ?? 0));
 }
 
@@ -211,7 +211,7 @@ async function listOrderCurrencyPayments(order: Order): Promise<Payment[]> {
  * in the ORDER's currency (never negative).
  */
 export function orderBalanceFromPayments(
-  order: Order,
+  order: Pick<Order, "channel" | "currency" | "totals">,
   all: Payment[],
 ): number {
   // A marketplace order (DoorDash / Uber Eats / Grubhub) is paid by the
