@@ -37,11 +37,12 @@ import {
 } from "@/lib/store/checkout-order-id";
 import {
   asapAvailability,
-  generateSlots,
+  generateSlotDays,
 } from "@/lib/shop/scheduling";
 import type { ShopResponse } from "@/lib/store/use-shop";
 import { storefrontKey } from "@/lib/shop/storefront";
 import { GiftCardField, applyShopGiftCard } from "./gift-card-field";
+import { SchedulePicker } from "./schedule-picker";
 
 type Fulfillment = "pickup" | "delivery";
 type Step = "fulfillment" | "identity" | "payment" | "waiting" | "done";
@@ -155,10 +156,10 @@ export function CheckoutFlow({
   const asap = fulfillmentSettings
     ? asapAvailability(fulfillmentSettings, now, storeTimeZone)
     : { available: false, reason: "Unavailable" };
-  const slots = useMemo(
+  const slotDays = useMemo(
     () =>
       fulfillmentSettings
-        ? generateSlots(fulfillmentSettings, now, storeTimeZone)
+        ? generateSlotDays(fulfillmentSettings, now, storeTimeZone)
         : [],
     [fulfillmentSettings, now, storeTimeZone],
   );
@@ -581,22 +582,12 @@ export function CheckoutFlow({
                       </span>
                     )}
                   </button>
-                  <select
-                    aria-label="Schedule for later"
-                    value={when === "asap" ? "" : when}
-                    onChange={(e) =>
-                      setWhen(e.target.value || "asap")
-                    }
-                    className="min-h-11 flex-1 rounded-lg border bg-background px-2 text-base sm:text-sm"
-                  >
-                    <option value="">Schedule for later…</option>
-                    {slots.map((s) => (
-                      <option key={s.iso} value={s.iso}>
-                        {s.label}
-                      </option>
-                    ))}
-                  </select>
                 </div>
+                <SchedulePicker
+                  days={slotDays}
+                  value={when}
+                  onChange={setWhen}
+                />
               </section>
 
               <Button

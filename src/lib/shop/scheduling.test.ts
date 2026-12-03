@@ -2,8 +2,11 @@ import { afterAll, beforeAll, describe, it, expect } from "vitest";
 import {
   asapAvailability,
   checkScheduledTime,
+  formatStoreDateTime,
+  generateSlotDays,
   generateSlots,
   isOpenAt as isOpenAtIn,
+  storeStatus,
   TIMEZONE_UNSET_REASON,
 } from "@/lib/shop/scheduling";
 import type { DayHours, FulfillmentSettings } from "@/lib/db";
@@ -304,3 +307,180 @@ describe("00:00-24:00 is open around the clock", () => {
     ).toBe(true);
   });
 });
+
+// W1 (audit P2-7, P2-1, P2-15): storefront open/closed state, the full
+// scheduling horizon, and store-zone date-times. The answers must depend only
+// on the store's zone, so every case runs under several PROCESS zones (a
+// customer's browser can be anywhere).
+for (const processTz of ["UTC", "Asia/Tokyo", "America/Los_Angeles"]) {
+  describe(`W1 helpers with TZ=${processTz}`, () => {
+    const prevTz = process.env.TZ;
+    beforeAll(() => {
+      process.env.TZ = processTz;
+    });
+    afterAll(() => {
+      process.env.TZ = prevTz;
+    });
+
+    describe("storeStatus", () => {
+      it("is open with the closing time when inside today's window", () => {
+        // Wed 2026-06-03 12:00 EDT.
+        const s = storeStatus(settings(), wed(12), NY);
+        expect(s.open).toBe(true);
+        expect(s.closesAt).toBe(
+          new Date(Date.UTC(2026, 5, 4, 2, 0)).toISOString(),
+        );
+        expect(s.label).toBe("Open until 10 pm");
+      });
+
+      it("before opening today: closed, opens later today", () => {
+        const s = storeStatus(settings(), wed(9), NY);
+        expect(s.open).toBe(false);
+        expect(s.opensAt).toBe(wed(11).toISOString());
+        expect(s.label).toBe("Closed, opens 11 am");
+      });
+
+      it("across a midnight close: open until 2 am, then closed until the evening", () => {
+        const hours = dailyHours("18:00", "02:00");
+        // Wed 23:30 EDT: open, closes Thu 02:00 EDT (06:00Z).
+        const late = storeStatus(settings({ hours }), wed(23, 30), NY);
+        expect(late.open).toBe(true);
+        expect(late.closesAt).toBe("2026-06-04T06:00:00.000Z");
+        expect(late.label).toBe("Open until 2 am");
+        // Wed 01:00 EDT: still open from Tuesday's window.
+        expect(storeStatus(settings({ hours }), wed(1), NY).open).toBe(true);
+        // Wed 03:00 EDT: closed, opens Wed 18:00.
+        const morning = storeStatus(settings({ hours }), wed(3), NY);
+        expect(morning.open).toBe(false);
+        expect(morning.opensAt).toBe(wed(18).toISOString());
+        expect(morning.label).toBe("Closed, opens 6 pm");
+      });
+
+      it("skips a closed day and names the weekday it reopens", () => {
+        // Closed Thursday; Wed 22:30 EDT -> opens Fri 11:00 EDT.
+        const hours = dailyHours().map((h) =>
+          h.weekday === 4 ? { ...h, closed: true } : h,
+        );
+        const s = storeStatus(settings({ hours }), wed(22, 30), NY);
+        expect(s.open).toBe(false);
+        expect(s.opensAt).toBe("2026-06-05T15:00:00.000Z");
+        expect(s.label).toBe("Closed, opens Fri 11 am");
+      });
+
+      it("uses minute precision for odd opening times", () => {
+        const s = storeStatus(
+          settings({ hours: dailyHours("11:05", "21:50") }),
+          wed(10),
+          NY,
+        );
+        expect(s.opensAt).toBe(wed(11, 5).toISOString());
+        expect(s.label).toBe("Closed, opens 11:05 am");
+        expect(
+          storeStatus(
+            settings({ hours: dailyHours("11:05", "21:50") }),
+            wed(12),
+            NY,
+          ).label,
+        ).toBe("Open until 9:50 pm");
+      });
+
+      it("handles the DST spring-forward night", () => {
+        // Sat 2026-03-07 23:00 EST (04:00Z Sun). Sunday opens 11:00 EDT, which
+        // is 15:00Z (not 16:00Z): the offset changed overnight.
+        const s = storeStatus(settings(), new Date("2026-03-08T04:00:00Z"), NY);
+        expect(s.open).toBe(false);
+        expect(s.opensAt).toBe("2026-03-08T15:00:00.000Z");
+        expect(s.label).toBe("Closed, opens Sun 11 am");
+      });
+
+      it("reads hours in the store's zone, not the viewer's", () => {
+        // 16:00Z is noon in New York but 09:00 in Los Angeles.
+        const at = new Date("2026-06-03T16:00:00Z");
+        expect(storeStatus(settings(), at, NY).open).toBe(true);
+        expect(
+          storeStatus(settings(), at, "America/Los_Angeles"),
+        ).toMatchObject({
+          open: false,
+          label: "Closed, opens 11 am",
+          opensAt: "2026-06-03T18:00:00.000Z",
+        });
+      });
+
+      it("is 'Open now' when it never closes, and 'Closed' when it never opens", () => {
+        expect(
+          storeStatus(
+            settings({ hours: dailyHours("00:00", "24:00") }),
+            wed(3),
+            NY,
+          ),
+        ).toMatchObject({ open: true, closesAt: null, label: "Open now" });
+        const shut = dailyHours().map((h) => ({ ...h, closed: true }));
+        expect(
+          storeStatus(settings({ hours: shut }), wed(12), NY),
+        ).toMatchObject({
+          open: false,
+          opensAt: null,
+          label: "Closed",
+        });
+      });
+
+      it("is closed (ordering paused) when the zone is unusable", () => {
+        expect(storeStatus(settings(), wed(12), "Not/AZone")).toEqual({
+          open: false,
+          closesAt: null,
+          opensAt: null,
+          label: "Online ordering paused",
+          reason: TIMEZONE_UNSET_REASON,
+        });
+      });
+    });
+
+    describe("generateSlotDays (the full horizon)", () => {
+      it("covers all five days of a 5-day horizon, grouped by store day", () => {
+        // Wed 2026-06-03 09:00 EDT; horizon 5 days -> through Mon 09:00.
+        const days = generateSlotDays(settings(), wed(9), NY);
+        expect(days.map((d) => d.label)).toEqual([
+          "Today",
+          "Tomorrow",
+          "Fri, Jun 5",
+          "Sat, Jun 6",
+          "Sun, Jun 7",
+        ]);
+        // Day 5 (Sunday) is fully bookable: 11:00 to 21:45 every 15 minutes.
+        const sun = days[4]!;
+        expect(sun.slots).toHaveLength(44);
+        expect(sun.slots[0]!.iso).toBe("2026-06-07T15:00:00.000Z");
+        expect(sun.slots[0]!.label).toMatch(/^11:00\sAM EDT$/);
+        // Far more than the old 64-slot cap.
+        expect(days.flatMap((d) => d.slots).length).toBe(5 * 44);
+      });
+
+      it("reaches day 5 when the horizon ends mid-day", () => {
+        // Wed 15:00 EDT -> horizon ends Mon 15:00 EDT.
+        const days = generateSlotDays(settings(), wed(15), NY);
+        const last = days[days.length - 1]!;
+        expect(last.key).toBe("2026-06-08");
+        expect(last.slots[last.slots.length - 1]!.iso).toBe(
+          "2026-06-08T19:00:00.000Z",
+        );
+      });
+
+      it("is empty when the zone is unusable", () => {
+        expect(generateSlotDays(settings(), wed(9), null)).toEqual([]);
+      });
+    });
+
+    describe("formatStoreDateTime", () => {
+      it("shows the date and the store's zone", () => {
+        expect(formatStoreDateTime("2026-12-05T18:00:00.000Z", NY)).toMatch(
+          /^Sat, Dec 5 · 1:00\sPM EST$/,
+        );
+      });
+      it("falls back to the viewer's zone, still with a date, when the store zone is unusable", () => {
+        expect(formatStoreDateTime("2026-12-05T18:00:00.000Z", null)).toMatch(
+          /^\w{3}, Dec \d · \d{1,2}:00\s[AP]M \S+$/,
+        );
+      });
+    });
+  });
+}
