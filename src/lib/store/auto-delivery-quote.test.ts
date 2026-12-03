@@ -11,6 +11,7 @@ import {
   createAutoQuoter,
   isQuotableAddress,
 } from "./use-auto-delivery-quote";
+import { createLatestQuoteRequester } from "./use-shop-checkout";
 
 const blank: DeliveryAddress = {
   line1: "",
@@ -141,5 +142,71 @@ describe("createAutoQuoter", () => {
     resolve("stale");
     await vi.advanceTimersByTimeAsync(0);
     expect(onResult).not.toHaveBeenCalled();
+  });
+});
+
+describe("createLatestQuoteRequester", () => {
+  const input = {
+    tenantId: "t",
+    locationId: "l",
+    dropoff: { ...blank, line1: "9 Elm St", postal_code: "10001" },
+    subtotalCents: 2500,
+    currency: "USD",
+  };
+
+  it("a late failure from an older request never overwrites a newer quote", async () => {
+    const answers: Array<(r: Response) => void> = [];
+    const doFetch = vi.fn(
+      () => new Promise<Response>((r) => answers.push(r)),
+    ) as unknown as typeof fetch;
+    const errors: Array<string | null> = [];
+    const request = createLatestQuoteRequester((e) => errors.push(e), doFetch);
+
+    const older = request(input);
+    const newer = request({ ...input, subtotalCents: 2600 });
+    // The newer request succeeds first, then the older one fails.
+    answers[1]!(
+      new Response(JSON.stringify({ feeCents: 399, provider: "x" }), {
+        status: 200,
+      }),
+    );
+    expect(await newer).toMatchObject({ feeCents: 399 });
+    answers[0]!(
+      new Response(JSON.stringify({ error: "Out of area" }), { status: 422 }),
+    );
+    expect(await older).toBeNull();
+    expect(errors.filter((e) => e !== null)).toEqual([]);
+  });
+
+  it("a late network error from an older request is ignored too", async () => {
+    const answers: Array<{
+      ok: (r: Response) => void;
+      fail: (e: Error) => void;
+    }> = [];
+    const doFetch = vi.fn(
+      () => new Promise<Response>((ok, fail) => answers.push({ ok, fail })),
+    ) as unknown as typeof fetch;
+    const errors: Array<string | null> = [];
+    const request = createLatestQuoteRequester((e) => errors.push(e), doFetch);
+    const older = request(input);
+    const newer = request(input);
+    answers[1]!.ok(
+      new Response(JSON.stringify({ feeCents: 1 }), { status: 200 }),
+    );
+    await newer;
+    answers[0]!.fail(new Error("network down"));
+    expect(await older).toBeNull();
+    expect(errors.filter((e) => e !== null)).toEqual([]);
+  });
+
+  it("the latest request's failure is reported", async () => {
+    const doFetch = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ error: "Out of area" }), { status: 422 }),
+    ) as unknown as typeof fetch;
+    const errors: Array<string | null> = [];
+    const request = createLatestQuoteRequester((e) => errors.push(e), doFetch);
+    expect(await request(input)).toBeNull();
+    expect(errors.at(-1)).toBe("Out of area");
   });
 });

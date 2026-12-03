@@ -1,7 +1,10 @@
 /**
  * DoorDash safety (audit 2026-11-18 pos):
  *   - P2-6: a DoorDash error body is logged, never returned to a customer;
- *   - P1-11: training mode forces the simulated courier even with keys set.
+ *   - P1-11: the TRAINING_MODE flag or the mock driver forces the simulated
+ *     courier for NEW deliveries even with keys set (Stripe unset/test does
+ *     not: crypto and cash can be real), while an existing delivery is tracked
+ *     and cancelled by its own id, whatever the environment says now.
  */
 import {
   afterEach,
@@ -19,10 +22,11 @@ import {
   type DeliveryAddress,
 } from "@/lib/db";
 
-const training = vi.hoisted(() => ({ on: true }));
-vi.mock("@/lib/demo/mode", async (orig) => ({
-  ...(await orig<typeof import("@/lib/demo/mode")>()),
-  isTrainingMode: () => training.on,
+const training = vi.hoisted(() => ({ on: true, mockDriver: false }));
+vi.mock("@/lib/payments/env", async (orig) => ({
+  ...(await orig<typeof import("@/lib/payments/env")>()),
+  isTrainingFlagSet: () => training.on,
+  usingMockDriver: () => training.mockDriver,
 }));
 const captureError = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/observability", async (orig) => ({
@@ -32,6 +36,7 @@ vi.mock("@/lib/observability", async (orig) => ({
 
 import type { Address } from "@/lib/delivery/DeliveryProvider";
 import { isDoorDashConfigured } from "@/lib/delivery/env";
+import { isSimulatedDeliveryId } from "@/lib/delivery/simulate";
 import {
   DoorDashApiError,
   doorDashDriveProvider,
@@ -87,6 +92,7 @@ function preferDoorDash() {
 let fetchSpy: MockInstance<typeof fetch>;
 beforeEach(() => {
   training.on = true;
+  training.mockDriver = false;
   captureError.mockReset();
   fetchSpy = vi
     .spyOn(globalThis, "fetch")
@@ -103,6 +109,17 @@ describe("training mode forces the simulated courier (P1-11)", () => {
     stubDoorDashEnv();
     expect(isDoorDashConfigured()).toBe(false);
     training.on = false;
+    expect(isDoorDashConfigured()).toBe(true);
+    training.mockDriver = true;
+    expect(isDoorDashConfigured()).toBe(false);
+  });
+
+  it("stays real when only Stripe is unset or a test key (crypto/cash can be real)", () => {
+    stubDoorDashEnv();
+    training.on = false;
+    vi.stubEnv("STRIPE_SECRET_KEY", "");
+    expect(isDoorDashConfigured()).toBe(true);
+    vi.stubEnv("STRIPE_SECRET_KEY", "sk_test_123");
     expect(isDoorDashConfigured()).toBe(true);
   });
 
@@ -225,5 +242,133 @@ describe("DoorDash error bodies never reach customers (P2-6)", () => {
     expect(res.status, text).toBe(502);
     expect(text).not.toContain("dropoff_phone_number");
     expect(JSON.parse(text).error).toBe("Delivery is unavailable right now.");
+  });
+});
+
+describe("simulation is decided per delivery, not by the environment now", () => {
+  const ctx = {
+    tenantId: DEMO_TENANT_ID,
+    locationId: DEMO_LOCATION_DOWNTOWN_ID,
+    idempotencyKey: "k",
+  };
+
+  it("a real quote's external id is never sim_-prefixed", async () => {
+    stubDoorDashEnv();
+    training.on = false;
+    fetchSpy.mockImplementation(async (_url, init) => {
+      const body = JSON.parse(String(init?.body));
+      return new Response(
+        JSON.stringify({
+          external_delivery_id: body.external_delivery_id,
+          fee: 975,
+          currency: "USD",
+        }),
+        { status: 200 },
+      );
+    });
+    const quote = await doorDashDriveProvider.quote({
+      context: ctx,
+      pickup: providerAddress,
+      dropoff: providerAddress,
+      orderTotal: { amount: 2500, currency: "USD" },
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(isSimulatedDeliveryId(quote.quoteId)).toBe(false);
+  });
+
+  it("a simulated quote dispatches simulated even once DoorDash is live", async () => {
+    stubDoorDashEnv();
+    training.on = false;
+    const delivery = await doorDashDriveProvider.dispatch({
+      context: ctx,
+      orderId: "o1",
+      pickup: providerAddress,
+      dropoff: providerAddress,
+      quoteId: "sim_ddquote_abc",
+    });
+    expect(delivery.trackingRef).toMatch(/^sim:\/\//);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("training on later still tracks a REAL delivery at DoorDash", async () => {
+    stubDoorDashEnv();
+    training.on = true;
+    fetchSpy.mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          external_delivery_id: "opz_real1",
+          delivery_status: "enroute_to_dropoff",
+          dasher_name: "Pat Q.",
+        }),
+        { status: 200 },
+      ),
+    );
+    const live = await doorDashDriveProvider.track(ctx, "opz_real1");
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(String(fetchSpy.mock.calls[0]![0])).toContain(
+      "/drive/v2/deliveries/opz_real1",
+    );
+    expect(live.driverName).toBe("Pat Q.");
+    expect(live.trackingRef ?? "").not.toMatch(/^sim:/);
+  });
+
+  it("training on later cancels a REAL delivery at DoorDash, never locally only", async () => {
+    stubDoorDashEnv();
+    training.on = true;
+    fetchSpy.mockResolvedValue(new Response("{}", { status: 200 }));
+    await doorDashDriveProvider.cancel(ctx, "opz_real1");
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(String(fetchSpy.mock.calls[0]![0])).toContain(
+      "/drive/v2/deliveries/opz_real1/cancel",
+    );
+  });
+
+  it("with no keys a REAL delivery's cancel throws instead of a local cancel", async () => {
+    training.on = true;
+    await expect(
+      doorDashDriveProvider.cancel(ctx, "opz_real1"),
+    ).rejects.toThrow();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("a simulated delivery never calls DoorDash, even with keys and training off", async () => {
+    stubDoorDashEnv();
+    training.on = false;
+    const live = await doorDashDriveProvider.track(ctx, "sim_dddelivery_x");
+    expect(live.trackingRef).toMatch(/^sim:\/\//);
+    const canceled = await doorDashDriveProvider.cancel(
+      ctx,
+      "sim_dddelivery_x",
+    );
+    expect(canceled.status).toBe("canceled");
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe("POST /api/delivery/quote rate limit", () => {
+  it("has its own bucket, apart from order intake", async () => {
+    vi.stubEnv("VITEST", "");
+    vi.stubEnv("NODE_ENV", "development");
+    const quote = () =>
+      quotePOST(
+        new Request("http://localhost/api/delivery/quote", {
+          method: "POST",
+          headers: { "x-forwarded-for": "5.5.5.5" },
+          body: "{}",
+        }),
+      );
+    const statuses: number[] = [];
+    for (let i = 0; i < 31; i += 1) statuses.push((await quote()).status);
+    expect(statuses.slice(0, 30).every((s) => s === 422)).toBe(true);
+    expect(statuses[30]).toBe(429);
+    // Order intake from the same IP is not throttled by the quotes.
+    const order = await ordersPOST(
+      new Request("http://localhost/api/shop/orders", {
+        method: "POST",
+        headers: { "x-forwarded-for": "5.5.5.5" },
+        body: "{}",
+      }),
+    );
+    expect(order.status).not.toBe(429);
   });
 });

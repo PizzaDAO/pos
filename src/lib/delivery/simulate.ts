@@ -21,7 +21,8 @@ export function simDeliveryId(prefix: string): string {
 export function simDriver(seed: string): { name: string; phone: string } {
   const names = ["Sam R.", "Alex P.", "Jordan T.", "Casey M.", "Riley K."];
   let h = 0;
-  for (let i = 0; i < seed.length; i += 1) h = (h * 31 + seed.charCodeAt(i)) | 0;
+  for (let i = 0; i < seed.length; i += 1)
+    h = (h * 31 + seed.charCodeAt(i)) | 0;
   const idx = Math.abs(h) % names.length;
   const last4 = String(1000 + (Math.abs(h) % 9000));
   return { name: names[idx] ?? "Sam R.", phone: `555-01${last4}` };
@@ -30,4 +31,14 @@ export function simDriver(seed: string): { name: string; phone: string } {
 /** Marker stored on every simulated delivery's tracking ref. */
 export function simTrackingRef(provider: DeliveryProviderKey): string {
   return `sim://${provider}/track/${simDeliveryId("trk").slice(4)}`;
+}
+
+/**
+ * Whether a provider delivery/quote id belongs to a SIMULATED delivery. Every
+ * simulated id is minted by {@link simDeliveryId} (`sim_` prefix); real ids
+ * never use it. Tracking and cancel decide per record from this, not from the
+ * current environment (audit 2026-11-18 pos P1-11 review).
+ */
+export function isSimulatedDeliveryId(id: string | null | undefined): boolean {
+  return typeof id === "string" && id.startsWith("sim_");
 }

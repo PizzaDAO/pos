@@ -24,8 +24,13 @@ import type {
 } from "../DeliveryProvider";
 import { checkDeliverable } from "../zones";
 import { DeliveryUnavailableError } from "../errors";
-import { getDoorDashConfig, isDoorDashConfigured } from "../env";
-import { simDeliveryId, simDriver, simTrackingRef } from "../simulate";
+import { getDoorDashKeys, isDoorDashConfigured } from "../env";
+import {
+  isSimulatedDeliveryId,
+  simDeliveryId,
+  simDriver,
+  simTrackingRef,
+} from "../simulate";
 import { fetchWithTimeout, UpstreamTimeoutError } from "@/lib/net/timeout";
 import { captureError } from "@/lib/observability";
 
@@ -117,7 +122,10 @@ async function doordashRequest<T>(
   method: "GET" | "POST",
   body?: Record<string, unknown>,
 ): Promise<T> {
-  const config = getDoorDashConfig();
+  // Raw keys: a REAL delivery is still tracked/cancelled after training mode is
+  // switched on. Whether to make a NEW real quote/dispatch is decided by the
+  // callers (`isDoorDashConfigured()`).
+  const config = getDoorDashKeys();
   if (!config) throw new Error("DoorDash not configured.");
   const jwt = await doordashJwt(config);
   // Under a timeout (audit P1-7): quotes and dispatch run inline in checkout
@@ -179,7 +187,9 @@ export const doorDashDriveProvider: DeliveryProvider = {
       };
     }
 
-    const external = simDeliveryId("ext"); // external_delivery_id (idempotent)
+    // external_delivery_id (idempotent). Never `sim_`-prefixed: that prefix
+    // marks a simulated delivery (`isSimulatedDeliveryId`).
+    const external = `opz_${crypto.randomUUID().replace(/-/g, "")}`;
     const quote = await doordashRequest<{
       external_delivery_id: string;
       fee: number;
@@ -209,7 +219,9 @@ export const doorDashDriveProvider: DeliveryProvider = {
   },
 
   async dispatch(req: DispatchRequest): Promise<Delivery> {
-    if (!isDoorDashConfigured()) {
+    // Simulated when new real dispatches are off (no keys / training) or the
+    // quote itself was simulated.
+    if (!isDoorDashConfigured() || isSimulatedDeliveryId(req.quoteId)) {
       return {
         provider: KEY,
         deliveryId: req.quoteId ?? simDeliveryId("dddelivery"),
@@ -277,7 +289,9 @@ export const doorDashDriveProvider: DeliveryProvider = {
     _context: DeliveryContext,
     deliveryId: string,
   ): Promise<Delivery> {
-    if (!isDoorDashConfigured()) {
+    // Decided by the record's id, not the environment: a real delivery keeps
+    // being tracked (or fails, and the stored record is kept) in training.
+    if (isSimulatedDeliveryId(deliveryId)) {
       const driver = simDriver(deliveryId);
       return {
         provider: KEY,
@@ -309,7 +323,9 @@ export const doorDashDriveProvider: DeliveryProvider = {
     _context: DeliveryContext,
     deliveryId: string,
   ): Promise<Delivery> {
-    if (!isDoorDashConfigured()) {
+    // A real delivery is only ever cancelled at DoorDash; with no keys this
+    // throws and the record stays live instead of a local-only "cancel".
+    if (isSimulatedDeliveryId(deliveryId)) {
       return { provider: KEY, deliveryId, status: "canceled" };
     }
     await doordashRequest(

@@ -51,8 +51,9 @@ function isValid(body: unknown): body is QuoteBody {
 }
 
 export async function POST(request: Request) {
-  // Public + may call a paid provider API (DoorDash) — rate-limit per IP.
-  const limited = enforceRateLimit(request, "orders");
+  // Public + may call a paid provider API (DoorDash) — rate-limit per IP, in
+  // its own bucket so auto-quoting can't eat the order-intake budget.
+  const limited = enforceRateLimit(request, "deliveryQuote");
   if (limited) return limited;
 
   let body: unknown;
