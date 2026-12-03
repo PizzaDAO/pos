@@ -149,3 +149,30 @@ export function settledBaseCents(payments: readonly Payment[], dueCents: number)
     )
     .reduce((n, p) => n + p.amount_cents, 0);
 }
+
+/**
+ * Should the Refund action show, and is it usable (pos.md P1-6, P2-15)?
+ *  - `hidden`: the order still owes money (the server refuses `order_unpaid`;
+ *    a part payment is given back by voiding the order), or there is no order.
+ *  - `enabled`: paid in full and money is still held on a tender POS can refund
+ *    (not an `external` tender recorded from another system).
+ *  - `disabled`: paid, but nothing is left to refund (refunded, voided, $0).
+ */
+export function refundAvailability(input: {
+  order: Pick<Order, "status"> | null | undefined;
+  payments: Payment[];
+  balanceCents: number;
+}): "hidden" | "enabled" | "disabled" {
+  const { order, payments } = input;
+  if (!order) return "hidden";
+  const refunded = isFullyRefunded(order, payments);
+  if (order.status === "voided" || refunded) return "disabled";
+  if (input.balanceCents > 0) return "hidden";
+  const holds = payments.some(
+    (p) =>
+      p.rail !== "external" &&
+      (p.status === "captured" || p.status === "authorized") &&
+      p.amount_cents + p.tip_cents > p.refunded_cents,
+  );
+  return holds ? "enabled" : "disabled";
+}

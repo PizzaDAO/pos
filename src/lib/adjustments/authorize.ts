@@ -15,6 +15,7 @@ import type { SessionUser } from "@/lib/auth/session";
 import { requireTenantRole } from "@/lib/auth/api";
 import { effectiveTerminalRole } from "@/lib/auth/active-staff";
 import { sessionRoleIn } from "@/lib/auth/tenant-guard";
+import { requireAdminRole } from "@/lib/auth/admin-gate";
 import { isValidPinFormat } from "@/lib/auth/pin";
 import { attemptStaffPin } from "@/lib/auth/pin-attempt";
 import type { AdjustmentKind, AdjustmentPolicy } from "@/lib/db/adjustment-types";
@@ -27,11 +28,20 @@ export interface TillActor {
   staff: Staff | null;
 }
 
+/**
+ * Where an adjustment comes from: the till (the PIN-switched staff member acts)
+ * or the back office's "Orders" view (pos.md P1-6), where the actor is the
+ * owner/manager who unlocked /admin with their PIN (see admin-gate).
+ */
+export type ActorSource = "till" | "admin";
+
 /** Resolve the acting till user (owner | manager | cashier) for a tenant. */
 export async function resolveTillActor(
   request: Request,
   tenantId: string,
+  source: ActorSource = "till",
 ): Promise<{ ok: true; actor: TillActor } | { ok: false; res: NextResponse }> {
+  if (source === "admin") return resolveAdminActor(request, tenantId);
   const auth = await requireTenantRole(tenantId, ["owner", "manager", "cashier"]);
   if (!auth.ok) return auth;
   const active = await effectiveTerminalRole(request, {
@@ -49,6 +59,32 @@ export async function resolveTillActor(
     };
   }
   return { ok: true, actor: { user: auth.user, role: active.role, staff: active.staff } };
+}
+
+/**
+ * The back office's actor: an owner|manager device session of the tenant AND,
+ * in real mode once PINs are in use, a live owner/manager PIN unlock
+ * (`requireAdminRole`, the same gate as every /api/admin route). The unlocked
+ * staff member acts; with no gate in force the device login's role does, and
+ * only an owner or manager may.
+ */
+async function resolveAdminActor(
+  request: Request,
+  tenantId: string,
+): Promise<{ ok: true; actor: TillActor } | { ok: false; res: NextResponse }> {
+  const auth = await requireAdminRole(request, tenantId, ["owner", "manager"]);
+  if (!auth.ok) return auth;
+  const role = auth.actor.role;
+  if (role !== "owner" && role !== "manager") {
+    return {
+      ok: false,
+      res: NextResponse.json(
+        { error: "Only an owner or manager can refund from the back office.", code: "manager_required" },
+        { status: 403 },
+      ),
+    };
+  }
+  return { ok: true, actor: { user: auth.user, role, staff: auth.actor.staff } };
 }
 
 /** `approval` as sent by the till (validated here). */

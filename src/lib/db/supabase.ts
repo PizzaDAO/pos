@@ -118,7 +118,13 @@ import {
   normaliseRangeBound,
 } from "@/lib/reports";
 import { EMPTY_BUNDLE, type OwnerReportBundle } from "@/lib/owner-reports";
-import { fetchAllPages, mapChunks, safeKeyset } from "./paging";
+import { fetchAllPages, isGuid, isIsoTimestamp, mapChunks, safeKeyset } from "./paging";
+import {
+  phonePattern,
+  textPattern,
+  utcTimestamp,
+  type OrderHistoryHead,
+} from "@/lib/orders/history";
 
 // ---------------------------------------------------------------------------
 // Config + client construction (lazy; never at module load).
@@ -2269,6 +2275,75 @@ export function createSupabaseDriver(config: SupabaseDriverConfig): PosDriver {
       }
       rows.sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
       return readOrderRows(rows);
+    },
+
+    async listOrderHistory(tenantId, locationId, opts) {
+      const limit = Math.min(Math.max(opts.limit, 1), 200);
+      // tenant + location first: the (tenant_id, location_id, channel,
+      // created_at desc, id desc) index (20261203000100_order_history_index).
+      let q = sb
+        .from("orders")
+        .select(
+          "id,tenant_id,location_id,status,channel,currency,order_number,totals,discount_cents,fulfillment,core_ext,created_at",
+        )
+        .eq("tenant_id", tenantId)
+        .eq("location_id", locationId);
+      if (opts.from) q = q.gte("created_at", opts.from);
+      if (opts.to) q = q.lt("created_at", opts.to);
+      if (opts.channels) q = q.in("channel", [...opts.channels]);
+      if (opts.statuses) q = q.in("status", [...opts.statuses]);
+      if (opts.excludeStatuses?.length) {
+        q = q.not("status", "in", `(${opts.excludeStatuses.join(",")})`);
+      }
+      // The search term is sanitized by parseHistorySearch (letters, digits,
+      // spaces, ' and - only), so it cannot break out of the or() tree.
+      let search: string | null = null;
+      if (opts.search) {
+        const p = textPattern(opts.search);
+        if (/[,.:()"\\%]/.test(p)) throw new Error("unsanitized search term");
+        const terms = [
+          `order_number.ilike.${p}`,
+          `fulfillment->contact->>name.ilike.${p}`,
+          `core_ext->>callout_name.ilike.${p}`,
+        ];
+        if (opts.search.digits && /^\d+$/.test(opts.search.digits)) {
+          terms.push(`fulfillment->contact->>phone.ilike.${phonePattern(opts.search.digits)}`);
+        }
+        search = `or(${terms.join(",")})`;
+      }
+      if (opts.before) {
+        if (!isIsoTimestamp(opts.before.created_at) || !isGuid(opts.before.id)) {
+          throw new Error("invalid keyset cursor");
+        }
+        const c = utcTimestamp(opts.before.created_at);
+        const id = opts.before.id;
+        const s = search ? `,${search}` : "";
+        q = q.or(`and(created_at.lt.${c}${s}),and(created_at.eq.${c},id.lt.${id}${s})`);
+      } else if (search) {
+        q = q.or(search.slice(3, -1));
+      }
+      const rows = unwrap(
+        await q
+          .order("created_at", { ascending: false })
+          .order("id", { ascending: false })
+          .limit(limit),
+      ) as Row[];
+      return rows.map(
+        (r): OrderHistoryHead => ({
+          id: r.id as string,
+          tenant_id: r.tenant_id as string,
+          location_id: r.location_id as string,
+          status: r.status as OrderStatus,
+          channel: r.channel as OrderHistoryHead["channel"],
+          currency: r.currency as string,
+          order_number: r.order_number as string,
+          totals: r.totals as OrderTotals,
+          discount_cents: (r.discount_cents as number | null) ?? 0,
+          fulfillment: (r.fulfillment as OrderHistoryHead["fulfillment"] | null) ?? undefined,
+          core_ext: (r.core_ext as OrderHistoryHead["core_ext"] | null) ?? null,
+          created_at: r.created_at as string,
+        }),
+      );
     },
 
     async listOrderHeads(tenantId, opts) {

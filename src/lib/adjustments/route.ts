@@ -63,7 +63,16 @@ export async function prepareAction(
   if (!reason.ok) {
     return { ok: false, res: NextResponse.json({ error: reason.error, code: "reason_required" }, { status: 422 }) };
   }
-  const who = await resolveTillActor(request, order.tenant_id);
+  // `via: "admin"`: the back office's Orders view (owner/manager PIN unlock).
+  // It only refunds; voids and comps stay at the till.
+  if (body.via !== undefined && body.via !== "till" && !(body.via === "admin" && reasonKind === "refund")) {
+    return { ok: false, res: NextResponse.json({ error: "via must be till (or admin for a refund)." }, { status: 422 }) };
+  }
+  const who = await resolveTillActor(
+    request,
+    order.tenant_id,
+    body.via === "admin" ? "admin" : "till",
+  );
   if (!who.ok) return who;
   const approval = parseApproval(body.approval);
   if (body.approval !== undefined && body.approval !== null && !approval) {
