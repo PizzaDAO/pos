@@ -11,12 +11,8 @@
 
 import { useEffect, useState } from "react";
 import { getRealtimeProvider } from "@/lib/realtime";
-import type {
-  DeliveryRecord,
-  OrderFulfillment,
-  OrderStatus,
-  OrderTotals,
-} from "@/lib/db";
+import type { PublicDelivery } from "@/lib/delivery/public";
+import type { OrderFulfillment, OrderStatus, OrderTotals } from "@/lib/db";
 
 export interface TrackedOrder {
   id: string;
@@ -39,7 +35,8 @@ export interface TrackedOrder {
 
 export interface TrackResponse {
   order: TrackedOrder;
-  delivery: DeliveryRecord | null;
+  /** Customer-safe projection; never the raw delivery record. */
+  delivery: PublicDelivery | null;
   serverTime: string;
 }
 

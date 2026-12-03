@@ -133,6 +133,12 @@ export const RATE_LIMIT_RULES = {
    * so this is sized for ~10 tablets polling at once (~40/min each + readers).
    */
   cardSync: { limit: 600, windowMs: 60_000 } satisfies RateLimitRule,
+  /**
+   * Public order tracking (`GET /api/shop/track`), keyed per IP and per order.
+   * A tracker tab polls every 4-15 s (~15/min at most); this leaves room for a
+   * few tabs or customers behind one NAT while capping anonymous hammering.
+   */
+  track: { limit: 120, windowMs: 60_000 } satisfies RateLimitRule,
 } as const;
 
 export type RateLimitBucket = keyof typeof RATE_LIMIT_RULES;

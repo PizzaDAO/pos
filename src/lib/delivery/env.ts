@@ -10,9 +10,18 @@
  * The in-house provider needs NO env — it computes zone/fee/ETA from store
  * config and is always "real". Nothing here reads env vars at module load; every
  * read happens lazily inside a function so the bundle evaluates with no env set.
+ *
+ * TRAINING MODE (audit 2026-11-18 pos P1-11): while `isTrainingMode()` the
+ * DoorDash config reads as absent, so every quote/dispatch/track runs on the
+ * SIMULATED courier even with real keys set. A free simulated (training) order
+ * can never dispatch a real courier.
  */
+import { isTrainingMode } from "@/lib/demo/mode";
 
-/** DoorDash Drive is "configured" once its three credentials are present. */
+/**
+ * DoorDash Drive is "configured" once its three credentials are present AND the
+ * environment is not in training mode.
+ */
 export function getDoorDashConfig(): {
   developerId: string;
   keyId: string;
@@ -23,6 +32,7 @@ export function getDoorDashConfig(): {
   const keyId = process.env.DOORDASH_KEY_ID;
   const signingSecret = process.env.DOORDASH_SIGNING_SECRET;
   if (!developerId || !keyId || !signingSecret) return null;
+  if (isTrainingMode()) return null;
   return {
     developerId,
     keyId,

@@ -31,6 +31,26 @@ import { captureError } from "@/lib/observability";
 
 const KEY = "doordash_drive" as const;
 
+/**
+ * A DoorDash Drive API call answered non-2xx (audit 2026-11-18 pos P2-6). The
+ * message names only the call and the status; DoorDash's response body (which
+ * can echo addresses, phone numbers or validation internals) rides along in
+ * `body` for the logs and is never put in the message, so a route that surfaces
+ * `err.message` can't leak it to a customer.
+ */
+export class DoorDashApiError extends Error {
+  constructor(
+    readonly method: string,
+    readonly path: string,
+    readonly status: number,
+    /** Raw response body, truncated; for logs only. */
+    readonly body: string,
+  ) {
+    super(`DoorDash ${method} ${path} failed: ${status}`);
+    this.name = "DoorDashApiError";
+  }
+}
+
 async function loadZones(tenantId: string, locationId: string) {
   const driver = getPosDriver();
   const settings = await driver.getStoreSettings(tenantId, locationId);
@@ -115,8 +135,8 @@ async function doordashRequest<T>(
     },
     async (res) => {
       if (!res.ok) {
-        const text = await res.text();
-        throw new Error(`DoorDash ${method} ${path} failed: ${res.status} ${text}`);
+        const text = await res.text().catch(() => "");
+        throw new DoorDashApiError(method, path, res.status, text.slice(0, 2000));
       }
       return (await res.json()) as T;
     },

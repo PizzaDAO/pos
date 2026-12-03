@@ -18,6 +18,13 @@ import { doorDashDriveProvider } from "@/lib/delivery/providers/doordash-drive";
 import { requirePaymentRail } from "@/lib/payments/registry";
 import "@/lib/payments/rails";
 
+// The real DoorDash path runs only outside training mode (audit P1-11); the
+// mock driver would otherwise force the simulated courier.
+vi.mock("@/lib/demo/mode", async (orig) => ({
+  ...(await orig<typeof import("@/lib/demo/mode")>()),
+  isTrainingMode: () => false,
+}));
+
 const captureError = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/observability", async (orig) => ({
   ...(await orig<typeof import("@/lib/observability")>()),
