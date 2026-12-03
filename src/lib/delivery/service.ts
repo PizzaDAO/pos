@@ -299,12 +299,50 @@ export async function cancelDeliveryForOrder(
 }
 
 /**
+ * Minimum gap between provider pulls for one delivery from the public tracker
+ * (audit 2026-11-18 pos P2-5): every open tracker tab polls every 4-15 s, and
+ * each poll used to call DoorDash.
+ */
+export const TRACK_REFRESH_MIN_INTERVAL_MS = 30_000;
+
+/**
+ * When each delivery's provider was last pulled, per server instance. Best
+ * effort: another instance may pull once more, which only costs one call.
+ */
+const lastProviderPull = new Map<string, number>();
+const MAX_TRACKED_PULLS = 5_000;
+
+function stampProviderPull(id: string, now: number, windowMs: number): void {
+  if (lastProviderPull.size >= MAX_TRACKED_PULLS) {
+    for (const [key, at] of lastProviderPull) {
+      if (now - at >= windowMs) lastProviderPull.delete(key);
+    }
+    if (lastProviderPull.size >= MAX_TRACKED_PULLS) lastProviderPull.clear();
+  }
+  lastProviderPull.set(id, now);
+}
+
+/** Test hook: forget every provider-pull stamp. */
+export function resetRefreshThrottleForTests(): void {
+  lastProviderPull.clear();
+}
+
+/**
  * Refresh a delivery's live state from its provider and persist it. For an
  * in-house delivery still `pending_assignment`, we DON'T overwrite with the
  * provider's simulated "assigned" state — assignment is a manual /admin action.
  */
 export async function refreshDelivery(
   deliveryId: string,
+  opts: {
+    /**
+     * Pull the provider at most once per this many ms per delivery (the public
+     * tracker passes {@link TRACK_REFRESH_MIN_INTERVAL_MS}); within the window
+     * the stored record is returned as is. Omit to always pull.
+     */
+    minIntervalMs?: number;
+    now?: number;
+  } = {},
 ): Promise<DeliveryRecord | null> {
   const driver = getPosDriver();
   const record = await driver.getDelivery(deliveryId);
@@ -330,6 +368,15 @@ export async function refreshDelivery(
   }
   const provider = getDeliveryProvider(record.provider as DeliveryProviderKey);
   if (!provider || !record.provider_delivery_id) return record;
+
+  if (opts.minIntervalMs !== undefined) {
+    const now = opts.now ?? Date.now();
+    const last = lastProviderPull.get(record.id);
+    if (last !== undefined && now - last < opts.minIntervalMs) return record;
+    // Stamp before the call so concurrent polls during a slow provider answer
+    // don't each pull too.
+    stampProviderPull(record.id, now, opts.minIntervalMs);
+  }
 
   const live = await provider.track(
     {

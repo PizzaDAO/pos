@@ -24,12 +24,37 @@ import type {
 } from "../DeliveryProvider";
 import { checkDeliverable } from "../zones";
 import { DeliveryUnavailableError } from "../errors";
-import { getDoorDashConfig, isDoorDashConfigured } from "../env";
-import { simDeliveryId, simDriver, simTrackingRef } from "../simulate";
+import { getDoorDashKeys, isDoorDashConfigured } from "../env";
+import {
+  isSimulatedDeliveryId,
+  simDeliveryId,
+  simDriver,
+  simTrackingRef,
+} from "../simulate";
 import { fetchWithTimeout, UpstreamTimeoutError } from "@/lib/net/timeout";
 import { captureError } from "@/lib/observability";
 
 const KEY = "doordash_drive" as const;
+
+/**
+ * A DoorDash Drive API call answered non-2xx (audit 2026-11-18 pos P2-6). The
+ * message names only the call and the status; DoorDash's response body (which
+ * can echo addresses, phone numbers or validation internals) rides along in
+ * `body` for the logs and is never put in the message, so a route that surfaces
+ * `err.message` can't leak it to a customer.
+ */
+export class DoorDashApiError extends Error {
+  constructor(
+    readonly method: string,
+    readonly path: string,
+    readonly status: number,
+    /** Raw response body, truncated; for logs only. */
+    readonly body: string,
+  ) {
+    super(`DoorDash ${method} ${path} failed: ${status}`);
+    this.name = "DoorDashApiError";
+  }
+}
 
 async function loadZones(tenantId: string, locationId: string) {
   const driver = getPosDriver();
@@ -97,7 +122,10 @@ async function doordashRequest<T>(
   method: "GET" | "POST",
   body?: Record<string, unknown>,
 ): Promise<T> {
-  const config = getDoorDashConfig();
+  // Raw keys: a REAL delivery is still tracked/cancelled after training mode is
+  // switched on. Whether to make a NEW real quote/dispatch is decided by the
+  // callers (`isDoorDashConfigured()`).
+  const config = getDoorDashKeys();
   if (!config) throw new Error("DoorDash not configured.");
   const jwt = await doordashJwt(config);
   // Under a timeout (audit P1-7): quotes and dispatch run inline in checkout
@@ -115,8 +143,8 @@ async function doordashRequest<T>(
     },
     async (res) => {
       if (!res.ok) {
-        const text = await res.text();
-        throw new Error(`DoorDash ${method} ${path} failed: ${res.status} ${text}`);
+        const text = await res.text().catch(() => "");
+        throw new DoorDashApiError(method, path, res.status, text.slice(0, 2000));
       }
       return (await res.json()) as T;
     },
@@ -159,7 +187,9 @@ export const doorDashDriveProvider: DeliveryProvider = {
       };
     }
 
-    const external = simDeliveryId("ext"); // external_delivery_id (idempotent)
+    // external_delivery_id (idempotent). Never `sim_`-prefixed: that prefix
+    // marks a simulated delivery (`isSimulatedDeliveryId`).
+    const external = `opz_${crypto.randomUUID().replace(/-/g, "")}`;
     const quote = await doordashRequest<{
       external_delivery_id: string;
       fee: number;
@@ -189,7 +219,9 @@ export const doorDashDriveProvider: DeliveryProvider = {
   },
 
   async dispatch(req: DispatchRequest): Promise<Delivery> {
-    if (!isDoorDashConfigured()) {
+    // Simulated when new real dispatches are off (no keys / training) or the
+    // quote itself was simulated.
+    if (!isDoorDashConfigured() || isSimulatedDeliveryId(req.quoteId)) {
       return {
         provider: KEY,
         deliveryId: req.quoteId ?? simDeliveryId("dddelivery"),
@@ -257,7 +289,9 @@ export const doorDashDriveProvider: DeliveryProvider = {
     _context: DeliveryContext,
     deliveryId: string,
   ): Promise<Delivery> {
-    if (!isDoorDashConfigured()) {
+    // Decided by the record's id, not the environment: a real delivery keeps
+    // being tracked (or fails, and the stored record is kept) in training.
+    if (isSimulatedDeliveryId(deliveryId)) {
       const driver = simDriver(deliveryId);
       return {
         provider: KEY,
@@ -289,7 +323,9 @@ export const doorDashDriveProvider: DeliveryProvider = {
     _context: DeliveryContext,
     deliveryId: string,
   ): Promise<Delivery> {
-    if (!isDoorDashConfigured()) {
+    // A real delivery is only ever cancelled at DoorDash; with no keys this
+    // throws and the record stays live instead of a local-only "cancel".
+    if (isSimulatedDeliveryId(deliveryId)) {
       return { provider: KEY, deliveryId, status: "canceled" };
     }
     await doordashRequest(

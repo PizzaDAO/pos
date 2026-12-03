@@ -19,10 +19,9 @@ import { NextResponse } from "next/server";
 import type { DeliveryAddress } from "@/lib/db";
 import { getPosDriver } from "@/lib/db";
 import { quoteDelivery } from "@/lib/delivery/service";
-import { DeliveryUnavailableError } from "@/lib/delivery";
+import { deliveryQuoteFailure } from "@/lib/delivery/http";
 import { resolveStorefrontLocation } from "@/lib/shop/resolve-location";
 import { enforceRateLimit, isMoneyCents } from "@/lib/security";
-import { DELIVERY_UNAVAILABLE_MESSAGE, UpstreamTimeoutError } from "@/lib/net/timeout";
 
 export const runtime = "nodejs";
 
@@ -52,8 +51,9 @@ function isValid(body: unknown): body is QuoteBody {
 }
 
 export async function POST(request: Request) {
-  // Public + may call a paid provider API (DoorDash) — rate-limit per IP.
-  const limited = enforceRateLimit(request, "orders");
+  // Public + may call a paid provider API (DoorDash) — rate-limit per IP, in
+  // its own bucket so auto-quoting can't eat the order-intake budget.
+  const limited = enforceRateLimit(request, "deliveryQuote");
   if (limited) return limited;
 
   let body: unknown;
@@ -128,23 +128,12 @@ export async function POST(request: Request) {
       simulated: !quote.expiresAt ? undefined : true,
     });
   } catch (err) {
-    if (err instanceof DeliveryUnavailableError) {
-      return NextResponse.json(
-        { error: err.message, deliverable: false },
-        { status: 422 },
-      );
-    }
-    // The provider did not answer in time (audit P1-7): a clean 503.
-    if (err instanceof UpstreamTimeoutError) {
-      return NextResponse.json(
-        { error: DELIVERY_UNAVAILABLE_MESSAGE, deliverable: false },
-        { status: 503 },
-      );
-    }
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Quote failed." },
-      { status: 502 },
-    );
+    // Provider error text never reaches the customer (audit P2-6).
+    return deliveryQuoteFailure(err, {
+      scope: "delivery-quote",
+      tenantId,
+      locationId,
+    });
   }
 }
 

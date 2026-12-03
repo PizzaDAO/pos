@@ -72,6 +72,57 @@ export interface SyncResult {
   payments: Payment[];
 }
 
+export interface QuoteDeliveryInput {
+  tenantId: string;
+  locationId: string;
+  dropoff: DeliveryAddress;
+  subtotalCents: number;
+  currency: string;
+  scheduledFor?: string;
+}
+
+/**
+ * POST /api/delivery/quote, where only the LATEST request may report: an older
+ * request that fails (or answers) after a newer one was sent neither sets the
+ * error over the newer quote nor returns its stale quote (null instead). The
+ * checkout re-quotes automatically as the address is typed, so requests overlap.
+ */
+export function createLatestQuoteRequester(
+  setError: (error: string | null) => void,
+  doFetch: typeof fetch = (...args) => fetch(...args),
+) {
+  let seq = 0;
+  return async (
+    input: QuoteDeliveryInput,
+  ): Promise<DeliveryQuoteResult | null> => {
+    seq += 1;
+    const mine = seq;
+    const isLatest = () => mine === seq;
+    setError(null);
+    try {
+      const res = await doFetch("/api/delivery/quote", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input),
+      });
+      const data = (await res.json()) as DeliveryQuoteResult & {
+        error?: string;
+      };
+      if (!isLatest()) return null;
+      if (!res.ok) {
+        setError(data.error ?? "Delivery unavailable.");
+        return null;
+      }
+      return data;
+    } catch (e) {
+      if (isLatest()) {
+        setError(e instanceof Error ? e.message : "Delivery quote failed.");
+      }
+      return null;
+    }
+  };
+}
+
 export function useShopCheckout() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -80,35 +131,14 @@ export function useShopCheckout() {
   const lastCode = useRef<string | null>(null);
 
   /** Price + gate a delivery address. Returns null + sets `error` on rejection. */
+  const quoteRequester = useRef<ReturnType<
+    typeof createLatestQuoteRequester
+  > | null>(null);
+  if (!quoteRequester.current) {
+    quoteRequester.current = createLatestQuoteRequester(setError);
+  }
   const quoteDelivery = useCallback(
-    async (input: {
-      tenantId: string;
-      locationId: string;
-      dropoff: DeliveryAddress;
-      subtotalCents: number;
-      currency: string;
-      scheduledFor?: string;
-    }): Promise<DeliveryQuoteResult | null> => {
-      setError(null);
-      try {
-        const res = await fetch("/api/delivery/quote", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(input),
-        });
-        const data = (await res.json()) as DeliveryQuoteResult & {
-          error?: string;
-        };
-        if (!res.ok) {
-          setError(data.error ?? "Delivery unavailable.");
-          return null;
-        }
-        return data;
-      } catch (e) {
-        setError(e instanceof Error ? e.message : "Delivery quote failed.");
-        return null;
-      }
-    },
+    (input: QuoteDeliveryInput) => quoteRequester.current!(input),
     [],
   );
 
