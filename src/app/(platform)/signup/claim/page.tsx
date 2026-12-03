@@ -4,7 +4,8 @@ import { getCurrentUser } from "@/lib/auth/session";
 import { ownerClaimPath, verifyOwnerClaimToken } from "@/lib/auth/owner-claim";
 import { getPosDriver } from "@/lib/db";
 import { isPlatformBlocked } from "@/lib/saas/tenant-status";
-import { ClaimButton } from "./claim-button";
+import { effectiveConnectAccount } from "@/lib/payments/connect";
+import { ClaimButton, ResendClaimForm } from "./claim-button";
 
 export const metadata: Metadata = {
   title: "Add this business to your account",
@@ -25,10 +26,17 @@ export default async function ClaimOwnerPage({
   const { token } = await searchParams;
   const claim = verifyOwnerClaimToken(token);
   if (!token || !claim) {
+    // An expired (but genuine) link still tells us which email to prefill.
+    const stale = token ? verifyOwnerClaimToken(token, 0) : null;
     return (
-      <Shell title="This link has expired">
-        Claim links work for 72 hours. Start the signup again with the same
-        email to get a new one.
+      <Shell title={token ? "This link has expired" : "Claim your business"}>
+        <p className="mb-4">
+          {token
+            ? "Claim links work for 72 hours. "
+            : "Signed up a business with an email that already has an account? "}
+          We can email a new link to the address you signed up with.
+        </p>
+        <ResendClaimForm defaultEmail={stale?.email ?? ""} />
       </Shell>
     );
   }
@@ -54,12 +62,21 @@ export default async function ClaimOwnerPage({
     );
   }
 
+  const connect = effectiveConnectAccount(
+    await getPosDriver().getConnectAccount(tenant.id),
+  );
   return (
     <Shell title="Add this business to your account">
       <p className="mb-4">
         Someone started signing up <strong>{tenant.name}</strong> with your
         email. If that was you, add it to your account as its owner. If not,
         ignore this page and nothing changes.
+      </p>
+      <p className="mb-4" data-testid="claim-connect-status">
+        Payouts:{" "}
+        {connect
+          ? `a Stripe account ending ${connect.account_id.slice(-4)} is attached (${connect.status}). Check it is yours before you continue.`
+          : "no payout account is connected yet. You connect one after you add the business."}
       </p>
       <ClaimButton token={token} />
     </Shell>

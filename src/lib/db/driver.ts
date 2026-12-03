@@ -248,6 +248,21 @@ export interface PosDriver {
   ): Promise<"claimed" | "already_owned" | "not_found">;
 
   /**
+   * The email that may claim this ownerless tenant (set by createTenant for an
+   * existing user's email, cleared by claimTenantOwner); null otherwise.
+   */
+  getPendingOwnerEmail(tenantId: string): Promise<string | null>;
+
+  /** Tenants still waiting for `email` to claim them (newest first, max 10). */
+  listPendingOwnerClaims(email: string): Promise<Tenant[]>;
+
+  /**
+   * Cancel ownerless (pending-claim) tenants created before `createdBefore`
+   * that never went live. Returns the cancelled tenant ids.
+   */
+  cancelStaleOwnerlessTenants(createdBefore: string): Promise<string[]>;
+
+  /**
    * Update a tenant's lifecycle status (active/suspended/cancelled). With
    * `byPlatform: true` the platform-suspension flag is written in the SAME
    * update (true when suspending, false otherwise).

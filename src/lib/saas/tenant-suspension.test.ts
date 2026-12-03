@@ -14,7 +14,12 @@
  * not blocked by this.
  */
 import { afterEach, describe, expect, it } from "vitest";
-import { DEMO_TENANT_ID, getPosDriver, type Tenant } from "@/lib/db";
+import {
+  DEMO_LOCATION_DOWNTOWN_ID,
+  DEMO_TENANT_ID,
+  getPosDriver,
+  type Tenant,
+} from "@/lib/db";
 import {
   resolveLegacyShopSlug,
   resolveStorefrontLocation,
@@ -135,5 +140,100 @@ describe("till and back office refuse a platform-suspended tenant", () => {
     expect(user?.memberships.some((m) => m.tenant_id === DEMO_TENANT_ID)).toBe(
       true,
     );
+  });
+});
+
+describe("hub, marketplace and printers refuse a platform-suspended tenant (review P1-2)", () => {
+  it("/v1 returns 403 for the tenant's token, reads included", async () => {
+    const { handleV1 } = await import("@/lib/core/v1");
+    const call = () =>
+      handleV1(
+        new Request(
+          `https://pos.test/api/v1/locations/${DEMO_LOCATION_DOWNTOWN_ID}/menu`,
+        ),
+        ["locations", DEMO_LOCATION_DOWNTOWN_ID, "menu"],
+        {
+          principal: {
+            kind: "service",
+            id: "t",
+            tenant_id: DEMO_TENANT_ID,
+            location_ids: null,
+            scopes: ["menu:read"],
+            module: "guests",
+          } as never,
+        },
+      );
+    expect((await call()).status).toBe(200);
+    await driver.setTenantStatus(DEMO_TENANT_ID, "suspended", {
+      byPlatform: true,
+    });
+    const res = await call();
+    expect(res.status).toBe(403);
+    expect(await res.text()).toContain("suspended");
+  });
+
+  it("a marketplace order is refused with code suspended (route maps it to 410)", async () => {
+    const { ingestMarketplaceWebhook } =
+      await import("@/lib/marketplace/service");
+    const { buildSimulatedOrder, signSimulatedWebhook } =
+      await import("@/lib/marketplace/adapters/simulator");
+    const { SIMULATOR_DEV_SECRET } = await import("@/lib/marketplace/env");
+    await driver.setTenantStatus(DEMO_TENANT_ID, "suspended", {
+      byPlatform: true,
+    });
+    const s = signSimulatedWebhook(
+      buildSimulatedOrder(77),
+      SIMULATOR_DEV_SECRET,
+    );
+    await expect(
+      ingestMarketplaceWebhook({
+        provider: "simulator",
+        location: {
+          tenantId: DEMO_TENANT_ID,
+          locationId: DEMO_LOCATION_DOWNTOWN_ID,
+        },
+        rawBody: s.rawBody,
+        headers: s.headers,
+      }),
+    ).rejects.toMatchObject({ code: "suspended" });
+  });
+
+  it("printer polling is refused like a bad token", async () => {
+    const { createPrinter } = await import("@/lib/printing/queue");
+    const { starPoll } = await import("@/lib/printing/protocols");
+    const { token } = await createPrinter({
+      tenantId: DEMO_TENANT_ID,
+      locationId: DEMO_LOCATION_DOWNTOWN_ID,
+      label: "Kitchen",
+      protocol: "star_cloudprnt",
+    });
+    expect((await starPoll(token)).status).toBe(200);
+    await driver.setTenantStatus(DEMO_TENANT_ID, "suspended", {
+      byPlatform: true,
+    });
+    expect((await starPoll(token)).status).toBe(401);
+  });
+});
+
+describe("a suspended tenant's staff see the suspended page (review P2-4)", () => {
+  it("the session lists the suspended tenant and the guards send it to /suspended", async () => {
+    const { noAccessPath } = await import("@/lib/auth/guard");
+    await driver.setTenantStatus(DEMO_TENANT_ID, "suspended", {
+      byPlatform: true,
+    });
+    const user = (await getCurrentUser())!;
+    expect(user.suspendedTenantIds).toEqual([DEMO_TENANT_ID]);
+    expect(noAccessPath(user)).toBe("/suspended");
+    expect(noAccessPath({ suspendedTenantIds: [] })).toBe("/forbidden");
+  });
+
+  it("requireAdmin redirects to /suspended", async () => {
+    const { requireAdmin } = await import("@/lib/auth/guard");
+    await driver.setTenantStatus(DEMO_TENANT_ID, "suspended", {
+      byPlatform: true,
+    });
+    await expect(requireAdmin()).rejects.toMatchObject({
+      digest: expect.stringContaining("/suspended"),
+    });
   });
 });

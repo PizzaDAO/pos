@@ -181,3 +181,126 @@ describe("owner claim token", () => {
     expect(verifyOwnerClaimToken("garbage")).toBeNull();
   });
 });
+
+describe("review fixes for #63", () => {
+  async function pending(name = `Pending ${Math.random()}`) {
+    const res = await post({
+      action: "create_business",
+      businessName: name,
+      ownerEmail: DEMO_OWNER_EMAIL,
+    });
+    return (await res.json()) as {
+      tenant: { id: string };
+      onboardingToken: string;
+    };
+  }
+
+  it("P2-2: the response does not wait for the claim email", async () => {
+    vi.spyOn(ownerClaimMailer, "send").mockReturnValue(new Promise(() => {}));
+    const res = await Promise.race([
+      post({
+        action: "create_business",
+        businessName: "Slow Mail",
+        ownerEmail: DEMO_OWNER_EMAIL,
+      }),
+      new Promise<"timeout">((r) => setTimeout(() => r("timeout"), 1000)),
+    ]);
+    expect(res).not.toBe("timeout");
+    expect((res as Response).status).toBe(201);
+  });
+
+  it("P1-1: resend_claim re-sends pending claims for that email, and answers the same otherwise", async () => {
+    const send = vi
+      .spyOn(ownerClaimMailer, "send")
+      .mockResolvedValue({ sent: true });
+    const { tenant } = await pending();
+    send.mockClear();
+    const res = await post({
+      action: "resend_claim",
+      email: DEMO_OWNER_EMAIL.toUpperCase(),
+    });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true });
+    expect(send.mock.calls.some((c) => c[0].tenantId === tenant.id)).toBe(true);
+
+    send.mockClear();
+    const none = await post({
+      action: "resend_claim",
+      email: "nobody-pending@example.com",
+    });
+    expect(none.status).toBe(200);
+    expect(await none.json()).toEqual({ ok: true });
+    expect(send).not.toHaveBeenCalled();
+
+    expect((await post({ action: "resend_claim", email: "nope" })).status).toBe(
+      422,
+    );
+  });
+
+  it("P2-1: Connect, billing and go_live are refused until the owner claims", async () => {
+    vi.spyOn(ownerClaimMailer, "send").mockResolvedValue({ sent: true });
+    const { tenant, onboardingToken } = await pending();
+    const headers = { "x-onboarding-token": onboardingToken };
+    const { POST: connectPOST } = await import("@/app/api/connect/route");
+    const { POST: billingPOST } = await import("@/app/api/billing/route");
+    const connect = await connectPOST(
+      new Request("http://localhost/api/connect", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ tenantId: tenant.id }),
+      }),
+    );
+    expect(connect.status).toBe(409);
+    expect((await connect.json()).code).toBe("owner_claim_pending");
+    const billing = await billingPOST(
+      new Request("http://localhost/api/billing", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          tenantId: tenant.id,
+          action: "subscribe",
+          plan: "pro",
+        }),
+      }),
+    );
+    expect(billing.status).toBe(409);
+    const goLive = await POST(
+      new Request("http://localhost/api/signup", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ action: "go_live", tenantId: tenant.id }),
+      }),
+    );
+    expect(goLive.status).toBe(409);
+
+    // Claimed: the gate lifts.
+    const token = signOwnerClaimToken(tenant.id, DEMO_OWNER_EMAIL);
+    expect((await post({ action: "claim_owner", token })).status).toBe(200);
+    expect(await driver.getPendingOwnerEmail(tenant.id)).toBeNull();
+    const after = await connectPOST(
+      new Request("http://localhost/api/connect", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ tenantId: tenant.id }),
+      }),
+    );
+    expect(after.status).not.toBe(409);
+  });
+
+  it("P2-1: the cron cancels unclaimed tenants older than 7 days that never went live", async () => {
+    vi.spyOn(ownerClaimMailer, "send").mockResolvedValue({ sent: true });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(Date.now() - 8 * 24 * 60 * 60 * 1000));
+    const { tenant: old } = await pending("Old Unclaimed");
+    vi.useRealTimers();
+    const { tenant: fresh } = await pending("Fresh Unclaimed");
+    const { GET } =
+      await import("@/app/api/cron/expire-unclaimed-tenants/route");
+    const res = await GET(
+      new Request("http://localhost/api/cron/expire-unclaimed-tenants"),
+    );
+    expect(res.status).toBe(200);
+    expect((await driver.getTenant(old.id))?.status).toBe("cancelled");
+    expect((await driver.getTenant(fresh.id))?.status).toBe("suspended");
+  });
+});

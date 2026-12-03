@@ -170,6 +170,20 @@ function nowIso(): string {
  */
 const REPORT_TZ_MARGIN_MS = 2 * 86_400_000;
 
+/** PostgREST / Postgres "no such column" (a migration not applied yet). */
+function isMissingColumn(err: { code?: string; message?: string }): boolean {
+  return (
+    err.code === "PGRST204" ||
+    err.code === "42703" ||
+    /column .* does not exist|could not find the .* column/i.test(err.message ?? "")
+  );
+}
+
+/** Escape LIKE wildcards so `ilike` is an exact, case-insensitive match. */
+function likeExact(v: string): string {
+  return v.replace(/[\\%_]/g, (c) => `\\${c}`);
+}
+
 /** PostgREST / Postgres "no such function" (a migration not applied yet). */
 function isMissingFunction(err: { code?: string; message?: string }): boolean {
   return (
@@ -1429,8 +1443,9 @@ export function createSupabaseDriver(config: SupabaseDriverConfig): PosDriver {
       // the tenant stays ownerless until that user claims it by the emailed
       // link (src/lib/auth/owner-claim.ts).
       const email = input.ownerEmail.trim().toLowerCase();
+      // Case-insensitive: users.email may hold mixed case (auth bridge).
       const existingUser = unwrap(
-        await sb.from("users").select("id").eq("email", email).limit(1),
+        await sb.from("users").select("id").ilike("email", likeExact(email)).limit(1),
       ) as Row[];
       let owner: User | null = null;
       if (existingUser.length === 0) {
@@ -1456,6 +1471,15 @@ export function createSupabaseDriver(config: SupabaseDriverConfig): PosDriver {
             })
             .select(),
         );
+      } else {
+        // Pending claim: remember which email may claim it (migration
+        // 20261204000100). Before that migration the claim link still works;
+        // only resend and the pending-owner gates are unavailable.
+        const res = await sb
+          .from("tenants")
+          .update({ pending_owner_email: email })
+          .eq("id", tenant.id);
+        if (res.error && !isMissingColumn(res.error)) unwrap(res);
       }
 
       unwrap(
@@ -1486,12 +1510,9 @@ export function createSupabaseDriver(config: SupabaseDriverConfig): PosDriver {
           .eq("role", "owner"),
       ) as Row[];
       if (owners.length > 0) {
-        return owners.some((r) => r.user_id === userId)
-          ? "claimed"
-          : "already_owned";
-      }
-      unwrap(
-        await sb
+        if (!owners.some((r) => r.user_id === userId)) return "already_owned";
+      } else {
+        const res = await sb
           .from("memberships")
           .insert({
             id: genUuid(),
@@ -1500,9 +1521,71 @@ export function createSupabaseDriver(config: SupabaseDriverConfig): PosDriver {
             role: "owner",
             created_at: nowIso(),
           })
-          .select(),
-      );
+          .select();
+        // A double-click / second tab raced us to the same membership row.
+        if (res.error && res.error.code !== "23505") unwrap(res);
+      }
+      const cleared = await sb
+        .from("tenants")
+        .update({ pending_owner_email: null })
+        .eq("id", tenantId);
+      if (cleared.error && !isMissingColumn(cleared.error)) unwrap(cleared);
       return "claimed";
+    },
+
+    async getPendingOwnerEmail(tenantId) {
+      const res = await sb
+        .from("tenants")
+        .select("pending_owner_email")
+        .eq("id", tenantId)
+        .maybeSingle();
+      if (res.error && isMissingColumn(res.error)) return null;
+      const r = unwrap(res) as Row | null;
+      return (r?.pending_owner_email as string | null) ?? null;
+    },
+
+    async listPendingOwnerClaims(email) {
+      const res = await sb
+        .from("tenants")
+        .select("*")
+        .ilike("pending_owner_email", likeExact(email.trim().toLowerCase()))
+        .limit(10);
+      if (res.error && isMissingColumn(res.error)) return [];
+      return (unwrap(res) as Row[]).map(mapTenant);
+    },
+
+    async cancelStaleOwnerlessTenants(createdBefore) {
+      const res = await sb
+        .from("tenants")
+        .select("id")
+        .not("pending_owner_email", "is", null)
+        .neq("status", "cancelled")
+        .lt("created_at", createdBefore)
+        .limit(200);
+      if (res.error && isMissingColumn(res.error)) return [];
+      const ids = (unwrap(res) as Row[]).map((r) => r.id as string);
+      if (ids.length === 0) return [];
+      const live = new Set(
+        (
+          unwrap(
+            await sb
+              .from("tenant_onboarding")
+              .select("tenant_id")
+              .in("tenant_id", ids)
+              .eq("live", true),
+          ) as Row[]
+        ).map((r) => r.tenant_id as string),
+      );
+      const stale = ids.filter((id) => !live.has(id));
+      if (stale.length === 0) return [];
+      unwrap(
+        await sb
+          .from("tenants")
+          .update({ status: "cancelled" })
+          .in("id", stale)
+          .not("pending_owner_email", "is", null),
+      );
+      return stale;
     },
 
     async setTenantStatus(tenantId, status, opts) {

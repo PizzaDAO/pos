@@ -151,3 +151,53 @@ describe("enforceSharedRateLimit", () => {
     expect(last?.status).toBe(429);
   });
 });
+
+describe("review fixes", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("P2-6: keys are an HMAC under the signing secret, not a plain hash", () => {
+    vi.stubEnv("ONBOARDING_TOKEN_SECRET", "secret-a");
+    const a = hashRateLimitKey("pin:ip:1.2.3.4");
+    vi.stubEnv("ONBOARDING_TOKEN_SECRET", "secret-b");
+    const b = hashRateLimitKey("pin:ip:1.2.3.4");
+    expect(a).not.toBe(b);
+    expect(a).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it("P2-5: with ipScope, two tills behind one IP get separate pin budgets", async () => {
+    const limiter = new SharedRateLimiter(
+      new MemoryRateLimitStore(),
+      new RateLimiter(),
+    );
+    const mk = () =>
+      new Request("http://x/api", {
+        headers: { "x-forwarded-for": "7.7.7.7" },
+      });
+    for (let i = 0; i < 8; i++) {
+      expect(
+        await enforceSharedRateLimit(mk(), "pin", {
+          limiter,
+          force: true,
+          ipScope: "till-a",
+        }),
+      ).toBe(null);
+    }
+    // Till A is now out of budget; till B behind the same router is not.
+    expect(
+      (
+        await enforceSharedRateLimit(mk(), "pin", {
+          limiter,
+          force: true,
+          ipScope: "till-a",
+        })
+      )?.status,
+    ).toBe(429);
+    expect(
+      await enforceSharedRateLimit(mk(), "pin", {
+        limiter,
+        force: true,
+        ipScope: "till-b",
+      }),
+    ).toBe(null);
+  });
+});

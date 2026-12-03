@@ -16,10 +16,12 @@
  * brown-out, migration not applied yet), the check falls back to the
  * process-local limiter: degraded, never fail-open and never a 500.
  *
- * Identities (`<bucket>:ip:<ip>`, `<bucket>:key:<email>`) are SHA-256 hashed
- * before they reach the store, so the table never holds raw IPs or emails.
+ * Identities (`<bucket>:ip:<ip>`, `<bucket>:key:<email>`) are HMAC'd with the
+ * server signing secret before they reach the store, so the table never holds
+ * raw IPs or emails and can't be reversed by hashing the IPv4 space.
  */
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
+import { signingSecret } from "@/lib/auth/signing-secret";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import {
   defaultLimiter,
@@ -39,8 +41,16 @@ export interface SharedRateLimitStore {
 /** How long a guarded request waits for the shared store before falling back. */
 export const STORE_TIMEOUT_MS = 1_500;
 
+/**
+ * The stored key: an HMAC of the identity under the server signing secret, so
+ * a leaked table can't be brute-forced back to IPs or emails (IPv4 space is
+ * small). Plain SHA-256 only in the zero-env demo / when no secret exists.
+ */
 export function hashRateLimitKey(identity: string): string {
-  return createHash("sha256").update(`rl:v1:${identity}`).digest("hex");
+  const secret = signingSecret();
+  return secret
+    ? createHmac("sha256", secret).update(`rl:v1:${identity}`).digest("hex")
+    : createHash("sha256").update(`rl:v1:${identity}`).digest("hex");
 }
 
 /** In-process fixed-window store (zero-env default; also the test double). */

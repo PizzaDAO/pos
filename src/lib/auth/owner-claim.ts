@@ -25,7 +25,10 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { signingSecret } from "./signing-secret";
 import { getServerSupabase, isSupabaseAuthConfigured } from "./supabase-server";
+import { after, NextResponse } from "next/server";
 import { captureError } from "@/lib/observability";
+import { getPosDriver } from "@/lib/db";
+import { isPlatformBlocked } from "@/lib/saas/tenant-status";
 
 /** How long the emailed claim link works. */
 export const CLAIM_TTL_MS = 72 * 60 * 60 * 1000;
@@ -131,3 +134,71 @@ export const ownerClaimMailer = {
     }
   },
 };
+
+/**
+ * Send the claim email WITHOUT holding the response (review P2-2): awaiting
+ * the Supabase call made "existing email" signups measurably slower than new
+ * ones. Runs after the response via Next `after()`; outside a request scope
+ * (tests, scripts) it is fire-and-forget. The mailer never throws.
+ */
+export function scheduleOwnerClaimEmail(input: {
+  tenantId: string;
+  email: string;
+  appUrl: string;
+}): void {
+  const run = () => ownerClaimMailer.send(input).then(() => undefined);
+  try {
+    after(run);
+  } catch {
+    void run();
+  }
+}
+
+/** Only re-send for claims this recent (the cron cancels them after 7 days). */
+export const RESEND_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * "Resend the claim email" (review P1-1): a fresh link for every tenant still
+ * waiting for `email` (max 3, newest first, created in the last 7 days, not
+ * suspended). Sent only to that email, so it reveals nothing to the caller;
+ * the route answers the same whether or not anything was pending.
+ */
+export async function resendOwnerClaims(input: {
+  email: string;
+  appUrl: string;
+  now?: number;
+}): Promise<number> {
+  const now = input.now ?? Date.now();
+  const email = input.email.trim().toLowerCase();
+  const pending = (await getPosDriver().listPendingOwnerClaims(email))
+    .filter(
+      (t) =>
+        !isPlatformBlocked(t) &&
+        now - Date.parse(t.created_at) <= RESEND_WINDOW_MS,
+    )
+    .slice(0, 3);
+  for (const t of pending) {
+    scheduleOwnerClaimEmail({ tenantId: t.id, email, appUrl: input.appUrl });
+  }
+  return pending.length;
+}
+
+/**
+ * Gate for actions that bind money or go public (Connect payouts, billing
+ * changes, go-live): refused while the tenant waits for its owner to claim it
+ * (review P2-1), so a signup made with someone else's email can't attach a
+ * payout account before that person has seen it.
+ */
+export async function requireOwnerClaimed(
+  tenantId: string,
+): Promise<NextResponse | null> {
+  if (!(await getPosDriver().getPendingOwnerEmail(tenantId))) return null;
+  return NextResponse.json(
+    {
+      error:
+        "Confirm this business from the email we sent before connecting payouts, changing the plan or going live.",
+      code: "owner_claim_pending",
+    },
+    { status: 409 },
+  );
+}

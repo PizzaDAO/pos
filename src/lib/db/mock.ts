@@ -214,6 +214,8 @@ const platformAdmins: PlatformAdmin[] = seedPlatformAdmins.map((a) => ({
 }));
 /** Tenant memberships (user ↔ tenant ↔ role) — drives session role gating. */
 const memberships: Membership[] = seedMemberships.map((m) => ({ ...m }));
+/** Ownerless tenants waiting for this email to claim them (audit P1-10). */
+const pendingOwners = new Map<string, string>();
 /** Subscriptions keyed by tenant id (one per tenant). */
 const subscriptions = new Map<string, Subscription>();
 /** Open billing Checkout Session per tenant (billing_checkout_sessions). */
@@ -740,6 +742,7 @@ export const mockDriver: PosDriver = {
       (u) => u.email.toLowerCase() === email,
     );
     let owner: User | null = null;
+    if (existingUser) pendingOwners.set(tenant.id, email);
     if (!existingUser) {
       owner = { id: genId("user"), email, created_at: now };
       usersById.set(owner.id, owner);
@@ -771,16 +774,43 @@ export const mockDriver: PosDriver = {
       (m) => m.tenant_id === tenantId && m.role === "owner",
     );
     if (owners.length > 0) {
-      return owners.some((m) => m.user_id === userId) ? "claimed" : "already_owned";
+      if (!owners.some((m) => m.user_id === userId)) return "already_owned";
+    } else {
+      memberships.push({
+        id: genId("membership"),
+        user_id: userId,
+        tenant_id: tenantId,
+        role: "owner",
+        created_at: nowIso(),
+      });
     }
-    memberships.push({
-      id: genId("membership"),
-      user_id: userId,
-      tenant_id: tenantId,
-      role: "owner",
-      created_at: nowIso(),
-    });
+    pendingOwners.delete(tenantId);
     return "claimed";
+  },
+
+  async getPendingOwnerEmail(tenantId) {
+    return pendingOwners.get(tenantId) ?? null;
+  },
+
+  async listPendingOwnerClaims(email) {
+    const want = email.trim().toLowerCase();
+    return tenants
+      .filter((t) => pendingOwners.get(t.id) === want)
+      .sort((a, b) => b.created_at.localeCompare(a.created_at))
+      .slice(0, 10)
+      .map((t) => ({ ...t }));
+  },
+
+  async cancelStaleOwnerlessTenants(createdBefore) {
+    const out: string[] = [];
+    for (const t of tenants) {
+      if (!pendingOwners.has(t.id) || t.status === "cancelled") continue;
+      if (t.created_at >= createdBefore) continue;
+      if (onboardingState.get(t.id)?.live) continue;
+      t.status = "cancelled";
+      out.push(t.id);
+    }
+    return out;
   },
 
   async setTenantStatus(

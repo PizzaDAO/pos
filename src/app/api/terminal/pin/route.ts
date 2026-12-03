@@ -38,13 +38,14 @@ import {
   DEVICE_COOKIE,
   attemptStaffPin,
   deviceCookieOptions,
+  enforcePinRateLimit,
 } from "@/lib/auth/pin-attempt";
 import {
   ADMIN_UNLOCK_COOKIE,
   adminUnlockCookieOptions,
   revokeAdminUnlock,
 } from "@/lib/auth/admin-gate";
-import { enforceSharedRateLimit, readJsonBody, recordAudit } from "@/lib/security";
+import { readJsonBody, recordAudit } from "@/lib/security";
 import {
   ACTIVE_STAFF_COOKIE,
   activeStaffCookieOptions,
@@ -92,7 +93,7 @@ function isValid(b: unknown): b is Body {
 
 export async function POST(request: Request) {
   // Brute-force defence on PIN verification — strict per-IP rate limit.
-  const limited = await enforceSharedRateLimit(request, "pin");
+  const limited = await enforcePinRateLimit(request);
   if (limited) return limited;
 
   // The device session authorizes WHICH tenant the PIN switch applies to.

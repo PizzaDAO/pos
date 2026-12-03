@@ -18,14 +18,23 @@ export default async function LoginPage({
   const { redirect, error } = await searchParams;
   const dest = safeRedirectPath(redirect, "/admin");
   return (
-    <SignInForm
-      redirect={dest}
-      heading="Sign in"
-      subheading={
-        error === "link_invalid"
-          ? "That sign-in link was invalid or expired — request a new one."
-          : "Pizzeria staff sign-in."
-      }
-    />
+    <>
+      <SignInForm
+        redirect={dest}
+        heading="Sign in"
+        subheading={
+          error === "link_invalid"
+            ? "That sign-in link was invalid, expired, or opened in a different browser. Request a new one here; you'll land where the link was going."
+            : "Pizzeria staff sign-in."
+        }
+      />
+      <p className="mx-auto mt-4 max-w-sm px-4 text-center text-sm text-muted-foreground">
+        Signed up a business and lost the link to claim it?{" "}
+        <a href="/signup/claim" className="underline">
+          Resend the claim email
+        </a>
+        .
+      </p>
+    </>
   );
 }

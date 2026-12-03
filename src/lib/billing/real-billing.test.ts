@@ -286,7 +286,9 @@ async function recordPending(tenantId: string, sessionId: string, tier: Subscrip
 async function newTenant(name: string) {
   const { tenant } = await getPosDriver().createTenant({
     businessName: `${name} ${Date.now()}-${Math.random()}`,
-    ownerEmail: "dbl@example.com",
+    // Unique per tenant: a reused email would make later tenants ownerless
+    // pending claims, which may not change billing (W2, review P2-1).
+    ownerEmail: `dbl-${Math.random().toString(36).slice(2)}@example.com`,
   });
   session.user = ownerOf(tenant.id);
   return tenant.id;

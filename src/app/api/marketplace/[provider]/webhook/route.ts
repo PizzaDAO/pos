@@ -31,6 +31,8 @@ const STATUS: Record<MarketplaceError["code"], number> = {
   unknown_provider: 404,
   not_found: 404,
   invalid_state: 409,
+  // A platform-suspended tenant: 410 Gone so the provider stops retrying.
+  suspended: 410,
 };
 
 export async function POST(

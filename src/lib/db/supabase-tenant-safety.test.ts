@@ -11,12 +11,28 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 type Row = Record<string, unknown>;
 const tables: Record<string, Row[]> = {};
 const inserts: { table: string; row: Row }[] = [];
+/** Next insert into this table fails with this error (then clears). */
+const failNextInsert: Record<string, { code: string; message: string }> = {};
+/** Postgres ILIKE semantics: `_`/`%` are wildcards unless backslash-escaped. */
+function likeRegex(pattern: string): RegExp {
+  let out = "";
+  for (let i = 0; i < pattern.length; i++) {
+    const c = pattern[i]!;
+    if (c === "\\" && i + 1 < pattern.length) {
+      out += pattern[++i]!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    } else if (c === "_") out += ".";
+    else if (c === "%") out += ".*";
+    else out += c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  }
+  return new RegExp(`^${out}$`, "i");
+}
 
 function fakeClient() {
   return {
     from(table: string) {
       const filters: ((r: Row) => boolean)[] = [];
       let insertRows: Row[] | null = null;
+      let patch: Row | null = null;
       let single = false;
       let lim = Infinity;
       const q: Record<string, unknown> = {};
@@ -25,7 +41,23 @@ function fakeClient() {
         (insertRows = Array.isArray(rows) ? rows : [rows]),
         q
       );
+      q.update = (p: Row) => ((patch = p), q);
       q.eq = (c: string, v: unknown) => (filters.push((r) => r[c] === v), q);
+      q.neq = (c: string, v: unknown) => (filters.push((r) => r[c] !== v), q);
+      q.lt = (c: string, v: string) => (
+        filters.push((r) => String(r[c]) < v),
+        q
+      );
+      q.not = (c: string, _op: string, _v: null) => (
+        filters.push((r) => r[c] !== null && r[c] !== undefined),
+        q
+      );
+      q.ilike = (c: string, v: string) => (
+        filters.push(
+          (r) => typeof r[c] === "string" && likeRegex(v).test(r[c] as string),
+        ),
+        q
+      );
       q.in = (c: string, v: unknown[]) => (
         filters.push((r) => v.includes(r[c])),
         q
@@ -37,6 +69,16 @@ function fakeClient() {
       q.then = (res: (v: unknown) => unknown, rej: (e: unknown) => unknown) => {
         const t = (tables[table] ??= []);
         let data: unknown;
+        if (insertRows && failNextInsert[table]) {
+          const error = failNextInsert[table];
+          delete failNextInsert[table];
+          return Promise.resolve({ data: null, error }).then(res, rej);
+        }
+        if (patch) {
+          const hit = t.filter((r) => filters.every((f) => f(r)));
+          for (const r of hit) Object.assign(r, patch);
+          return Promise.resolve({ data: hit, error: null }).then(res, rej);
+        }
         if (insertRows) {
           for (const row of insertRows) {
             t.push({ ...row });
@@ -177,5 +219,89 @@ describe("supabase storefront lookups skip blocked tenants (P1-8)", () => {
       .map((l) => l.id)
       .sort();
     expect(ids).toEqual(["loc-t-ok", "loc-t-onb"]);
+  });
+});
+
+describe("review fixes (P2-3, P2-7, pending owner)", () => {
+  it("P2-7: an existing user stored in mixed case is still found (ilike)", async () => {
+    tables.users = [
+      { id: EXISTING, email: "Owner@Example.com", created_at: "2026-01-01" },
+    ];
+    const driver = createSupabaseDriver({ url: "http://x", key: "k" });
+    const { tenant, owner } = await driver.createTenant({
+      businessName: "Case Pizza",
+      ownerEmail: "owner@example.com",
+    });
+    expect(owner).toBeNull();
+    expect(tables.memberships).toEqual([]);
+    expect(await driver.getPendingOwnerEmail(tenant.id)).toBe(
+      "owner@example.com",
+    );
+    expect(
+      (await driver.listPendingOwnerClaims("OWNER@example.com")).map(
+        (t) => t.id,
+      ),
+    ).toEqual([tenant.id]);
+  });
+
+  it("P2-7: LIKE wildcards in an email are not wildcards", async () => {
+    tables.users = [
+      { id: EXISTING, email: "a1b@example.com", created_at: "2026-01-01" },
+    ];
+    const driver = createSupabaseDriver({ url: "http://x", key: "k" });
+    const { owner } = await driver.createTenant({
+      businessName: "Wild Pizza",
+      ownerEmail: "a_b@example.com",
+    });
+    expect(owner?.email).toBe("a_b@example.com");
+  });
+
+  it("P2-3: a racing duplicate membership insert (23505) still counts as claimed", async () => {
+    const driver = createSupabaseDriver({ url: "http://x", key: "k" });
+    const { tenant } = await driver.createTenant({
+      businessName: "Race Pizza",
+      ownerEmail: "owner@example.com",
+    });
+    failNextInsert.memberships = { code: "23505", message: "duplicate key" };
+    expect(await driver.claimTenantOwner(tenant.id, EXISTING)).toBe("claimed");
+    expect(await driver.getPendingOwnerEmail(tenant.id)).toBeNull();
+  });
+
+  it("cancelStaleOwnerlessTenants cancels only old, ownerless, never-live tenants", async () => {
+    tables.tenants = [
+      {
+        id: "old",
+        status: "suspended",
+        pending_owner_email: "x@y.z",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+      {
+        id: "live",
+        status: "active",
+        pending_owner_email: "x@y.z",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+      {
+        id: "new",
+        status: "suspended",
+        pending_owner_email: "x@y.z",
+        created_at: "2026-12-01T00:00:00Z",
+      },
+      {
+        id: "owned",
+        status: "suspended",
+        pending_owner_email: null,
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    ];
+    tables.tenant_onboarding = [{ tenant_id: "live", live: true }];
+    const driver = createSupabaseDriver({ url: "http://x", key: "k" });
+    expect(
+      await driver.cancelStaleOwnerlessTenants("2026-11-26T00:00:00Z"),
+    ).toEqual(["old"]);
+    expect(tables.tenants.find((t) => t.id === "old")?.status).toBe(
+      "cancelled",
+    );
+    expect(tables.tenants.find((t) => t.id === "live")?.status).toBe("active");
   });
 });

@@ -46,6 +46,12 @@ function applyHeaders(headers: Headers, r: RateLimitResult): void {
 export interface RateLimitOptions {
   /** Extra identity keys to limit on (e.g. an email/account/staff id). */
   keys?: Array<string | null | undefined>;
+  /**
+   * Narrow the per-IP identity to IP + this scope (e.g. the till's device id),
+   * so several tills behind one router don't share one budget. Absent/null
+   * keeps the plain per-IP key.
+   */
+  ipScope?: string | null;
 }
 
 /**
@@ -77,7 +83,9 @@ function identitiesFor(
 ): string[] {
   const ip = clientIp(request.headers);
   return [
-    `${bucket}:ip:${ip}`,
+    options.ipScope
+      ? `${bucket}:ip:${ip}:scope:${options.ipScope}`
+      : `${bucket}:ip:${ip}`,
     ...(options.keys ?? [])
       .filter((k): k is string => typeof k === "string" && k.length > 0)
       .map((k) => `${bucket}:key:${k.toLowerCase()}`),

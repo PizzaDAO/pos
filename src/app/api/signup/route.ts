@@ -16,6 +16,9 @@
  *                    shape either way (no account enumeration).
  *   claim_owner      { token }  → the signed-in user whose email the claim
  *                    token names becomes owner of that still-ownerless tenant
+ *   resend_claim     { email }  → re-send the claim link(s) pending for that
+ *                    email (always { ok: true }); go_live, Connect and billing
+ *                    changes are refused until the owner claims
  *   add_location     { tenantId, name, address? }  → first location (own slug)
  *   import_menu      { tenantId }                   → starter template menu
  *   go_live          { tenantId }                   → activate + mark live
@@ -41,7 +44,12 @@ import { enforceSharedRateLimit, isEmail, recordAudit } from "@/lib/security";
 import { canAddLocation, resolveEntitlements } from "@/lib/saas/entitlements";
 import { signingSecret } from "@/lib/auth/signing-secret";
 import { isPlatformBlocked } from "@/lib/saas/tenant-status";
-import { ownerClaimMailer, verifyOwnerClaimToken } from "@/lib/auth/owner-claim";
+import {
+  requireOwnerClaimed,
+  resendOwnerClaims,
+  scheduleOwnerClaimEmail,
+  verifyOwnerClaimToken,
+} from "@/lib/auth/owner-claim";
 import { getCurrentUser } from "@/lib/auth/session";
 
 /**
@@ -88,9 +96,11 @@ interface SignupBody {
   action:
     | "create_business"
     | "claim_owner"
+    | "resend_claim"
     | "add_location"
     | "import_menu"
     | "go_live";
+  email?: unknown;
   token?: unknown;
   businessName?: string;
   ownerEmail?: string;
@@ -148,8 +158,9 @@ export async function POST(request: Request) {
       });
       if (!owner) {
         // The email already has a user: never attach it. Email that user a
-        // sign-in link that lands on the claim page (D2). Never throws.
-        await ownerClaimMailer.send({
+        // sign-in link that lands on the claim page (D2). Sent after the
+        // response so timing doesn't reveal the account (review P2-2).
+        scheduleOwnerClaimEmail({
           tenantId: tenant.id,
           email: ownerEmail.toLowerCase(),
           appUrl: process.env.NEXT_PUBLIC_APP_URL ?? new URL(request.url).origin,
@@ -174,6 +185,28 @@ export async function POST(request: Request) {
 
   if (body.action === "claim_owner") {
     return claimOwner(request, body.token);
+  }
+
+  if (body.action === "resend_claim") {
+    // Public: a lost or cross-device claim link (review P1-1). Rate-limited
+    // per IP and per email; the answer is the same whether or not a claim was
+    // pending (the email itself goes only to that address).
+    const email = typeof body.email === "string" ? body.email.trim() : "";
+    const limited = await enforceSharedRateLimit(request, "auth", {
+      keys: [email ? `resend:${email}` : null],
+    });
+    if (limited) return limited;
+    if (!isEmail(email)) {
+      return NextResponse.json(
+        { error: "Enter a valid email address." },
+        { status: 422 },
+      );
+    }
+    await resendOwnerClaims({
+      email,
+      appUrl: process.env.NEXT_PUBLIC_APP_URL ?? new URL(request.url).origin,
+    });
+    return NextResponse.json({ ok: true });
   }
 
   if (
@@ -269,6 +302,9 @@ export async function POST(request: Request) {
             { status: 403 },
           );
         }
+        // An unclaimed business can't go public (review P2-1).
+        const pendingOwner = await requireOwnerClaimed(tenantId);
+        if (pendingOwner) return pendingOwner;
         const onboarding = await driver.goLive(tenantId);
         const tenant = await driver.getTenant(tenantId);
         await recordAudit({

@@ -22,16 +22,30 @@ export function isPlatformBlocked(
   return tenant.status === "suspended" && tenant.suspended_by_platform === true;
 }
 
+/**
+ * Split memberships into the usable ones and the tenant ids that are
+ * platform-blocked (or no longer exist). The blocked ids let the page guards
+ * show "this business is suspended" instead of an empty back office.
+ */
+export async function splitBlockedTenants(
+  driver: Pick<PosDriver, "getTenant">,
+  memberships: Membership[],
+): Promise<{ memberships: Membership[]; blockedTenantIds: string[] }> {
+  if (memberships.length === 0) return { memberships, blockedTenantIds: [] };
+  const ids = [...new Set(memberships.map((m) => m.tenant_id))];
+  const tenants = await Promise.all(ids.map((id) => driver.getTenant(id)));
+  const blocked = ids.filter((_, i) => isPlatformBlocked(tenants[i]));
+  if (blocked.length === 0) return { memberships, blockedTenantIds: [] };
+  return {
+    memberships: memberships.filter((m) => !blocked.includes(m.tenant_id)),
+    blockedTenantIds: blocked,
+  };
+}
+
 /** Drop memberships whose tenant is platform-blocked (or no longer exists). */
 export async function withoutBlockedTenants(
   driver: Pick<PosDriver, "getTenant">,
   memberships: Membership[],
 ): Promise<Membership[]> {
-  if (memberships.length === 0) return memberships;
-  const ids = [...new Set(memberships.map((m) => m.tenant_id))];
-  const tenants = await Promise.all(ids.map((id) => driver.getTenant(id)));
-  const blocked = new Set(ids.filter((_, i) => isPlatformBlocked(tenants[i])));
-  return blocked.size === 0
-    ? memberships
-    : memberships.filter((m) => !blocked.has(m.tenant_id));
+  return (await splitBlockedTenants(driver, memberships)).memberships;
 }

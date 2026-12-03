@@ -27,6 +27,7 @@ import {
   DEVICE_COOKIE,
   attemptStaffPin,
   deviceCookieOptions,
+  enforcePinRateLimit,
 } from "@/lib/auth/pin-attempt";
 import { getPosDriver } from "@/lib/db";
 import {
@@ -45,11 +46,7 @@ import {
   resolveAdminUnlock,
   revokeAdminUnlock,
 } from "@/lib/auth/admin-gate";
-import {
-  enforceSharedRateLimit,
-  readJsonBody,
-  recordAudit,
-} from "@/lib/security";
+import { readJsonBody, recordAudit } from "@/lib/security";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -85,7 +82,7 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  const limited = await enforceSharedRateLimit(request, "pin");
+  const limited = await enforcePinRateLimit(request);
   if (limited) return limited;
   const parsed = await readJsonBody(request);
   if (!parsed.ok) {
