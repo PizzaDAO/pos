@@ -22,6 +22,7 @@ vi.mock("@/lib/auth/api", () => ({
 import { GET as historyGET } from "./route";
 import { GET as openGET } from "../open/route";
 import type { OrderHistoryRow } from "@/lib/payments/open-orders";
+import { logger } from "@/lib/observability";
 
 let shop: { tenantId: string; locationId: string };
 let rival: { tenantId: string; locationId: string };
@@ -415,5 +416,56 @@ describe("GET /api/orders/open (pos.md P2-4)", () => {
     });
     vi.setSystemTime(new Date("2026-12-03T20:00:00.000Z"));
     expect((await open()).orders.map((o) => o.id)).toEqual([recent.id]);
+  });
+
+  it("never reads `paid` orders (settled by definition) from SQL", async () => {
+    const spy = vi.spyOn(getPosDriver(), "listOrderHistory");
+    const paid = await orderAt("2026-12-03T14:00:00.000Z", shop, {
+      status: "paid",
+    });
+    const unpaid = await orderAt("2026-12-03T14:30:00.000Z", shop, {
+      status: "placed",
+    });
+    vi.setSystemTime(new Date("2026-12-03T20:00:00.000Z"));
+    const ids = (await open()).orders.map((o) => o.id);
+    expect(ids).toEqual([unpaid.id]);
+    expect(ids).not.toContain(paid.id);
+    const inStore = spy.mock.calls.filter(([, , o]) =>
+      o.channels?.includes("in_store"),
+    );
+    expect(inStore.length).toBeGreaterThan(0);
+    for (const [, , o] of inStore) expect(o.statuses).not.toContain("paid");
+    spy.mockRestore();
+  });
+
+  it("logs a warning when the scan cap stops it before 50 open orders", async () => {
+    const warn = vi.spyOn(logger, "warn").mockImplementation(() => {});
+    for (let i = 0; i < 2001; i++) {
+      const o = await orderAt(
+        new Date(
+          Date.parse("2026-12-03T10:00:00.000Z") + i * 1000,
+        ).toISOString(),
+        shop,
+        { status: "completed" },
+      );
+      await pay(o);
+    }
+    vi.setSystemTime(new Date("2026-12-03T20:00:00.000Z"));
+    expect((await open()).orders).toEqual([]);
+    expect(warn).toHaveBeenCalledWith(
+      "open_orders_scan_cap",
+      expect.objectContaining({
+        tenantId: shop.tenantId,
+        scanned: 2000,
+        open: 0,
+      }),
+    );
+    warn.mockClear();
+    // Under the cap: no warning.
+    resetMockOrders();
+    await orderAt("2026-12-03T14:00:00.000Z", shop, { status: "placed" });
+    await open();
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
   });
 });

@@ -9,7 +9,13 @@ import { NextResponse } from "next/server";
 import { getPosDriver, type Order } from "@/lib/db";
 import type { AdjustmentKind } from "@/lib/db/adjustment-types";
 import { enforceRateLimit, isClientId, readJsonBody } from "@/lib/security";
-import { authorizeAdjustment, loadPolicy, parseApproval, resolveTillActor } from "./authorize";
+import {
+  actorLocationDenied,
+  authorizeAdjustment,
+  loadPolicy,
+  parseApproval,
+  resolveTillActor,
+} from "./authorize";
 import { validateReason } from "./reasons";
 import type { ActionInput } from "./service";
 
@@ -74,6 +80,9 @@ export async function prepareAction(
     body.via === "admin" ? "admin" : "till",
   );
   if (!who.ok) return who;
+  // Till or back office: staff scoped to other locations can't act here.
+  const elsewhere = actorLocationDenied(who.actor, order.location_id);
+  if (elsewhere) return { ok: false, res: elsewhere };
   const approval = parseApproval(body.approval);
   if (body.approval !== undefined && body.approval !== null && !approval) {
     return {

@@ -42,12 +42,14 @@ describe("parseHistorySearch", () => {
     expect(parseHistorySearch("a".repeat(200))!.text).toHaveLength(64);
   });
 
-  it("searches the phone only for a digits-only term of 3+ digits", () => {
+  it("searches the phone only for a digits-only term of 4+ digits", () => {
     expect(parseHistorySearch("(555) 010-4242")).toEqual({
       text: "555 010-4242",
       digits: "5550104242",
     });
     expect(parseHistorySearch("12")?.digits).toBeNull();
+    expect(parseHistorySearch("123")?.digits).toBeNull();
+    expect(parseHistorySearch("1234")?.digits).toBe("1234");
     expect(parseHistorySearch("Bob 555")?.digits).toBeNull();
   });
 });
@@ -59,7 +61,7 @@ describe("matching (the mock mirror of the SQL)", () => {
     expect(ilikeMatch("a.b", "*a.b*")).toBe(true);
     expect(ilikeMatch("axb", "*a.b*")).toBe(false);
     expect(ilikeMatch(null, "*")).toBe(false);
-    expect(phonePattern("4242")).toBe("*4*2*4*2*");
+    expect(phonePattern("4242")).toBe("*4242*");
   });
 
   it("matches number, contact name, call-out name and phone digits", () => {
@@ -79,6 +81,11 @@ describe("matching (the mock mirror of the SQL)", () => {
     expect(m("555-222")).toBe(true);
     expect(m("ada")).toBe(false);
     expect(m("8888")).toBe(false);
+    // One run of digits in the stripped phone, not digits scattered through it.
+    expect(m("5299")).toBe(false);
+    expect(m("2-2-2-9")).toBe(true);
+    // Too few digits never search the phone.
+    expect(m("999")).toBe(false);
   });
 });
 

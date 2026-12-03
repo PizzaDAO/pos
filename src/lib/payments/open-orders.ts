@@ -20,6 +20,14 @@ export const OWING_STATUS_LIST = [
 ] as const satisfies readonly Order["status"][];
 const OWING_STATUSES = new Set<string>(OWING_STATUS_LIST);
 
+/**
+ * What the open-orders poll reads from SQL: the owing statuses minus `paid`.
+ * An order is moved to `paid` only once its settled money covers what is due
+ * (payments/service settle step), and a refund never re-opens the balance, so a
+ * `paid` order never has a balance; skipping it keeps the scan small.
+ */
+export const OPEN_SCAN_STATUS_LIST = OWING_STATUS_LIST.filter((s) => s !== "paid");
+
 export interface OpenOrderRow {
   id: string;
   order_number: string;

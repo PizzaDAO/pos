@@ -27,6 +27,7 @@ vi.mock("@/lib/auth/signing-secret", async (orig) => ({
 
 import {
   DEMO_LOCATION_DOWNTOWN_ID as L,
+  DEMO_LOCATION_UPTOWN_ID as UPTOWN,
   DEMO_TENANT_ID as T,
   getPosDriver,
   type CreateOrderInput,
@@ -353,6 +354,101 @@ describe("real mode, PINs in use: who may refund an online order", () => {
       expect(res.status).toBe(403);
     }
     expect(await refunded(order.id)).toBe(0);
+  });
+});
+
+describe("back office without an owner/manager PIN, and location scope", () => {
+  it("an owner device session is refused via admin when the tenant only has cashier PINs", async () => {
+    const driver = getPosDriver();
+    const { tenant } = await driver.createTenant({
+      businessName: `Cashiers ${randomUUID().slice(0, 6)}`,
+      ownerEmail: `cashiers-${randomUUID().slice(0, 6)}@example.com`,
+    });
+    const location = await driver.createLocation({
+      tenant_id: tenant.id,
+      name: "Only",
+    });
+    await driver.upsertStaff({
+      id: randomUUID(),
+      tenant_id: tenant.id,
+      name: "Cash Ier",
+      role: "cashier",
+      active: true,
+      pin_hash: hashPin("5151"),
+      created_at: new Date().toISOString(),
+    });
+    const order = await driver.createOrder({
+      id: randomUUID(),
+      tenant_id: tenant.id,
+      location_id: location.id,
+      channel: "online_pickup",
+      currency: "USD",
+      items: [],
+      discount_cents: 0,
+      totals: {
+        subtotal_cents: 1000,
+        discount_cents: 0,
+        taxable_cents: 1000,
+        tax_cents: 0,
+        tip_cents: 0,
+        total_cents: 1000,
+      },
+      notes: null,
+      status: "paid",
+    });
+    await tender(order);
+    session.user = user(tenant.id, "owner", "cashier-shop-owner");
+    const res = await refund(order.id, { amountCents: 500, via: "admin" });
+    expect(res.status).toBe(403);
+    expect((await res.json()).code).toBe("staff_pin_required");
+    expect(await refunded(order.id)).toBe(0);
+    // With no PINs at all in demo mode the device role still works (unchanged).
+    mode.real = false;
+    expect(
+      (await refund(order.id, { amountCents: 500, via: "admin" })).status,
+    ).toBe(200);
+  });
+
+  it("staff scoped to another location can't refund here, at the till or in the back office", async () => {
+    const driver = getPosDriver();
+    const order = await onlineOrder(3000);
+    await tender(order);
+    try {
+      await driver.updateStaffProfile(T, CHRIS, { location_ids: [UPTOWN] });
+      await driver.updateStaffProfile(T, CARMELA, { location_ids: [UPTOWN] });
+      const till = await tillSwitchIn(CHRIS, "3333");
+      const a = await refund(
+        order.id,
+        { amountCents: 500 },
+        { [ACTIVE_STAFF_COOKIE]: till },
+      );
+      expect(a.status).toBe(403);
+      expect((await a.json()).code).toBe("location_forbidden");
+      const admin = await adminUnlock(CARMELA, CARMELA_PIN);
+      const b = await refund(
+        order.id,
+        { amountCents: 500, via: "admin" },
+        { [ADMIN_UNLOCK_COOKIE]: admin },
+      );
+      expect(b.status).toBe(403);
+      expect((await b.json()).code).toBe("location_forbidden");
+      expect(await refunded(order.id)).toBe(0);
+
+      // Scoped to this location (or to none): allowed.
+      await driver.updateStaffProfile(T, CARMELA, {
+        location_ids: [UPTOWN, L],
+      });
+      const admin2 = await adminUnlock(CARMELA, CARMELA_PIN);
+      const c = await refund(
+        order.id,
+        { amountCents: 500, via: "admin" },
+        { [ADMIN_UNLOCK_COOKIE]: admin2 },
+      );
+      expect(c.status).toBe(200);
+    } finally {
+      await driver.updateStaffProfile(T, CHRIS, { location_ids: [] });
+      await driver.updateStaffProfile(T, CARMELA, { location_ids: [] });
+    }
   });
 });
 

@@ -15,10 +15,13 @@ const ID = "a1b2c3d4-0000-4000-8000-000000000001";
 
 let urls: URL[] = [];
 let rows: unknown[] = [];
+/** Answer requests whose URL contains this with a PostgREST error. */
+let failWhen: string | null = null;
 
 beforeEach(() => {
   urls = [];
   rows = [];
+  failWhen = null;
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: RequestInfo | URL) => {
@@ -31,6 +34,16 @@ beforeEach(() => {
               : input.url,
         ),
       );
+      const last = urls[urls.length - 1]!;
+      if (failWhen && decodeURIComponent(last.search).includes(failWhen)) {
+        return new Response(
+          JSON.stringify({
+            code: "42703",
+            message: "column orders.contact_phone_digits does not exist",
+          }),
+          { status: 400, headers: { "content-type": "application/json" } },
+        );
+      }
       return new Response(JSON.stringify(rows), {
         status: 200,
         headers: { "content-type": "application/json" },
@@ -81,7 +94,7 @@ describe("Supabase listOrderHistory", () => {
     });
     expect(urls[0]!.searchParams.get("or")).toBe(
       "(order_number.ilike.*555-0104*,fulfillment->contact->>name.ilike.*555-0104*," +
-        "core_ext->>callout_name.ilike.*555-0104*,fulfillment->contact->>phone.ilike.*5*5*5*0*1*0*4*)",
+        "core_ext->>callout_name.ilike.*555-0104*,contact_phone_digits.like.*5550104*)",
     );
     urls = [];
     await driver().listOrderHistory(T, L, {
@@ -91,6 +104,42 @@ describe("Supabase listOrderHistory", () => {
     const or = urls[0]!.searchParams.get("or")!;
     expect(or).toContain("name.ilike.*ada*id*neq*x*");
     expect(or).not.toContain("phone");
+  });
+
+  it("searches the phone only with 4+ digits", async () => {
+    await driver().listOrderHistory(T, L, {
+      search: parseHistorySearch("555"),
+      limit: 5,
+    });
+    expect(urls[0]!.searchParams.get("or")).not.toContain(
+      "contact_phone_digits",
+    );
+  });
+
+  it("before the contact_phone_digits migration, retries the search without the phone term", async () => {
+    failWhen = "contact_phone_digits";
+    rows = [];
+    await expect(
+      driver().listOrderHistory(T, L, {
+        search: parseHistorySearch("0104-4242"),
+        limit: 5,
+      }),
+    ).resolves.toEqual([]);
+    expect(urls).toHaveLength(2);
+    expect(urls[1]!.searchParams.get("or")).not.toContain("phone");
+    expect(urls[1]!.searchParams.get("or")).toContain(
+      "order_number.ilike.*0104-4242*",
+    );
+    // A failure of a search with no phone term is not swallowed.
+    urls = [];
+    failWhen = "ilike";
+    await expect(
+      driver().listOrderHistory(T, L, {
+        search: parseHistorySearch("ada"),
+        limit: 5,
+      }),
+    ).rejects.toThrow();
+    expect(urls).toHaveLength(1);
   });
 
   it("nests the search inside the keyset so both apply", async () => {

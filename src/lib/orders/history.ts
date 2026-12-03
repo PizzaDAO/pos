@@ -7,8 +7,10 @@
  *    apostrophes and hyphens: the Supabase driver puts it in a PostgREST `or()`
  *    filter, where `, . : ( ) " * %` would change the query.
  *  - A term matches the order number, the per-order contact name, the call-out
- *    name, or (a term with no letters and 3+ digits) the contact phone, digit
- *    by digit, so "555-1234" finds "(555) 123 4" style formatting.
+ *    name, or (a term with no letters and 4+ digits) the contact phone with its
+ *    non-digits stripped, so "555-1234" finds "(555) 123-4567". In SQL the
+ *    stripped phone is the computed column `contact_phone_digits(orders)`
+ *    (migration 20261203000110).
  *  - Days are the LOCATION's business day (time zone + cutoff), as half-open
  *    UTC ranges [from, to).
  */
@@ -42,7 +44,7 @@ export type OrderHistoryHead = Pick<
 export interface HistorySearch {
   /** Letters, digits, spaces, apostrophes and hyphens only; never empty. */
   text: string;
-  /** Digits to match against the phone, or null (term has letters / < 3 digits). */
+  /** Digits to match against the phone, or null (term has letters / < 4 digits). */
   digits: string | null;
 }
 
@@ -75,7 +77,10 @@ export function parseHistorySearch(
   if (!text) return null;
   const digits = trimmed.replace(/\D/g, "");
   const hasLetters = /\p{L}/u.test(text);
-  return { text, digits: !hasLetters && digits.length >= 3 ? digits : null };
+  return {
+    text,
+    digits: !hasLetters && digits.length >= PHONE_MIN_DIGITS ? digits : null,
+  };
 }
 
 /** `ilike` pattern (PostgREST `*` wildcards) for the text fields. */
@@ -83,9 +88,17 @@ export function textPattern(s: HistorySearch): string {
   return `*${s.text.replace(/ /g, "*")}*`;
 }
 
-/** `ilike` pattern for the phone: the digits in order, anything between. */
+/** Fewest digits that search the phone (fewer would match most numbers). */
+export const PHONE_MIN_DIGITS = 4;
+
+/** The contact phone with every non-digit removed (SQL: contact_phone_digits). */
+export function phoneDigits(phone: string | null | undefined): string {
+  return typeof phone === "string" ? phone.replace(/\D/g, "") : "";
+}
+
+/** `like` pattern on the stripped phone: the digits as one run. */
 export function phonePattern(digits: string): string {
-  return `*${digits.split("").join("*")}*`;
+  return `*${digits}*`;
 }
 
 /** SQL `ilike` with `*` as `%` (the mock driver's mirror of PostgREST). */
@@ -137,7 +150,7 @@ export function matchesHistorySearch(
   if (
     s.digits &&
     ilikeMatch(
-      typeof c?.phone === "string" ? c.phone : null,
+      phoneDigits(typeof c?.phone === "string" ? c.phone : null),
       phonePattern(s.digits),
     )
   ) {

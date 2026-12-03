@@ -2279,55 +2279,71 @@ export function createSupabaseDriver(config: SupabaseDriverConfig): PosDriver {
 
     async listOrderHistory(tenantId, locationId, opts) {
       const limit = Math.min(Math.max(opts.limit, 1), 200);
-      // tenant + location first: the (tenant_id, location_id, channel,
-      // created_at desc, id desc) index (20261203000100_order_history_index).
-      let q = sb
-        .from("orders")
-        .select(
-          "id,tenant_id,location_id,status,channel,currency,order_number,totals,discount_cents,fulfillment,core_ext,created_at",
-        )
-        .eq("tenant_id", tenantId)
-        .eq("location_id", locationId);
-      if (opts.from) q = q.gte("created_at", opts.from);
-      if (opts.to) q = q.lt("created_at", opts.to);
-      if (opts.channels) q = q.in("channel", [...opts.channels]);
-      if (opts.statuses) q = q.in("status", [...opts.statuses]);
-      if (opts.excludeStatuses?.length) {
-        q = q.not("status", "in", `(${opts.excludeStatuses.join(",")})`);
+      if (opts.before && (!isIsoTimestamp(opts.before.created_at) || !isGuid(opts.before.id))) {
+        throw new Error("invalid keyset cursor");
       }
       // The search term is sanitized by parseHistorySearch (letters, digits,
       // spaces, ' and - only), so it cannot break out of the or() tree.
-      let search: string | null = null;
-      if (opts.search) {
-        const p = textPattern(opts.search);
-        if (/[,.:()"\\%]/.test(p)) throw new Error("unsanitized search term");
-        const terms = [
-          `order_number.ilike.${p}`,
-          `fulfillment->contact->>name.ilike.${p}`,
-          `core_ext->>callout_name.ilike.${p}`,
-        ];
-        if (opts.search.digits && /^\d+$/.test(opts.search.digits)) {
-          terms.push(`fulfillment->contact->>phone.ilike.${phonePattern(opts.search.digits)}`);
+      const p = opts.search ? textPattern(opts.search) : null;
+      if (p && /[,.:()"\\%]/.test(p)) throw new Error("unsanitized search term");
+      const digits =
+        opts.search?.digits && /^\d+$/.test(opts.search.digits) ? opts.search.digits : null;
+
+      const run = async (withPhone: boolean) => {
+        // tenant + location first: the (tenant_id, location_id, channel,
+        // created_at desc, id desc) index (20261203000100_order_history_index).
+        let q = sb
+          .from("orders")
+          .select(
+            "id,tenant_id,location_id,status,channel,currency,order_number,totals,discount_cents,fulfillment,core_ext,created_at",
+          )
+          .eq("tenant_id", tenantId)
+          .eq("location_id", locationId);
+        if (opts.from) q = q.gte("created_at", opts.from);
+        if (opts.to) q = q.lt("created_at", opts.to);
+        if (opts.channels) q = q.in("channel", [...opts.channels]);
+        if (opts.statuses) q = q.in("status", [...opts.statuses]);
+        if (opts.excludeStatuses?.length) {
+          q = q.not("status", "in", `(${opts.excludeStatuses.join(",")})`);
         }
-        search = `or(${terms.join(",")})`;
-      }
-      if (opts.before) {
-        if (!isIsoTimestamp(opts.before.created_at) || !isGuid(opts.before.id)) {
-          throw new Error("invalid keyset cursor");
+        let search: string | null = null;
+        if (p) {
+          const terms = [
+            `order_number.ilike.${p}`,
+            `fulfillment->contact->>name.ilike.${p}`,
+            `core_ext->>callout_name.ilike.${p}`,
+          ];
+          // The phone with its non-digits stripped: the computed column
+          // contact_phone_digits(orders) (20261203000110_contact_phone_digits).
+          if (digits && withPhone) terms.push(`contact_phone_digits.like.${phonePattern(digits)}`);
+          search = `or(${terms.join(",")})`;
         }
-        const c = utcTimestamp(opts.before.created_at);
-        const id = opts.before.id;
-        const s = search ? `,${search}` : "";
-        q = q.or(`and(created_at.lt.${c}${s}),and(created_at.eq.${c},id.lt.${id}${s})`);
-      } else if (search) {
-        q = q.or(search.slice(3, -1));
+        if (opts.before) {
+          const c = utcTimestamp(opts.before.created_at);
+          const id = opts.before.id;
+          const s = search ? `,${search}` : "";
+          q = q.or(`and(created_at.lt.${c}${s}),and(created_at.eq.${c},id.lt.${id}${s})`);
+        } else if (search) {
+          q = q.or(search.slice(3, -1));
+        }
+        return unwrap(
+          await q
+            .order("created_at", { ascending: false })
+            .order("id", { ascending: false })
+            .limit(limit),
+        ) as Row[];
+      };
+
+      let rows: Row[];
+      try {
+        rows = await run(true);
+      } catch (err) {
+        // Before the contact_phone_digits migration is applied the phone term
+        // fails: search without it rather than fail the whole search.
+        if (!digits) throw err;
+        captureError(err, { scope: "order-history.phone-search" });
+        rows = await run(false);
       }
-      const rows = unwrap(
-        await q
-          .order("created_at", { ascending: false })
-          .order("id", { ascending: false })
-          .limit(limit),
-      ) as Row[];
       return rows.map(
         (r): OrderHistoryHead => ({
           id: r.id as string,
