@@ -8,10 +8,16 @@
  * Heavy reuse: `MenuBrowse` and `PizzaBuilder` are the exact Phase 1 components;
  * pricing comes from `@/lib/pricing`; payment from the existing `stripe_online`/
  * crypto rails via `/api/payments`. Nothing is duplicated.
+ *
+ * The page passes the server-loaded payload (`initialShop`), so the menu is in
+ * the first HTML, and the header says whether the store is open now and when
+ * that changes, in store time (audit P2-7). `renderedAt` is the server's clock
+ * at render: the first client render uses it so hydration matches, then the
+ * status follows the browser clock, re-checked every minute.
  */
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { AlertTriangle, ShoppingBag } from "lucide-react";
 import type { MenuItemDetail, OrderItem } from "@/lib/db";
@@ -26,15 +32,44 @@ import { PizzaBuilder } from "@/app/(terminal)/terminal/components/pizza-builder
 import { CustomerCart } from "./customer-cart-panel";
 import { CheckoutFlow } from "./checkout-flow";
 import { storefrontKey, type StorefrontRef } from "@/lib/shop/storefront";
+import { storeStatus } from "@/lib/shop/scheduling";
+import type { ShopResponse } from "@/lib/store/use-shop";
+import { cn } from "@/lib/utils";
 
 export function ShopClient({
   store,
   locationName,
+  initialShop,
+  renderedAt,
 }: {
   store: StorefrontRef;
   locationName: string;
+  initialShop?: ShopResponse;
+  renderedAt?: number;
 }) {
-  const { data, isLoading, isError, refetch } = useShop(store);
+  const { data, isLoading, isError, refetch } = useShop(
+    store,
+    initialShop && renderedAt
+      ? { data: initialShop, loadedAt: renderedAt }
+      : undefined,
+  );
+
+  // Server clock for the first render (hydration), then the browser's.
+  const [nowMs, setNowMs] = useState(() => renderedAt ?? Date.now());
+  useEffect(() => {
+    setNowMs(Date.now());
+    const id = setInterval(() => setNowMs(Date.now()), 60_000);
+    return () => clearInterval(id);
+  }, []);
+  const fulfillment = data?.settings.fulfillment;
+  const timeZone = data?.location.timezone;
+  const status = useMemo(
+    () =>
+      fulfillment
+        ? storeStatus(fulfillment, new Date(nowMs), timeZone)
+        : null,
+    [fulfillment, nowMs, timeZone],
+  );
   const cartKey = storefrontKey(store);
 
   const setLocation = useCustomerCart((s) => s.setLocation);
@@ -53,8 +88,14 @@ export function ShopClient({
     number: string | null;
   } | null>(null);
 
-  // Bind the cart to this location (clears if switching shops).
+  // The persisted cart is loaded only after mount (`skipHydration` in
+  // customer-cart.ts): the server renders an empty cart, so the first client
+  // render must too, or a returning customer's saved cart breaks hydration.
+  // Then bind the cart to this location (clears if switching shops).
   useEffect(() => {
+    if (!useCustomerCart.persist.hasHydrated()) {
+      void useCustomerCart.persist.rehydrate();
+    }
     setLocation(cartKey);
   }, [cartKey, setLocation]);
 
@@ -133,6 +174,21 @@ export function ShopClient({
                 {data.location.address}
               </p>
             )}
+            {status && (
+              <p
+                className="flex items-center gap-1.5 text-sm font-medium"
+                data-testid="store-status"
+              >
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    "inline-block h-2 w-2 shrink-0 rounded-full",
+                    status.open ? "bg-green-600" : "bg-red-600",
+                  )}
+                />
+                <span className="truncate">{status.label}</span>
+              </p>
+            )}
           </div>
           <div className="flex shrink-0 items-center gap-2">
             {data.giftCards && (
@@ -160,6 +216,21 @@ export function ShopClient({
           </div>
         </div>
       </header>
+
+      {status && !status.open && (
+        <div
+          className="border-b bg-amber-50 text-amber-950 dark:bg-amber-950 dark:text-amber-50"
+          role="status"
+          data-testid="store-closed-banner"
+        >
+          <p className="mx-auto max-w-5xl px-4 py-2 text-sm">
+            {status.reason ??
+              (status.canOrderAhead
+                ? "We're closed right now. You can still order ahead for a later time."
+                : "We're closed right now.")}
+          </p>
+        </div>
+      )}
 
       {lastOrder && (
         <div className="border-b bg-muted">

@@ -5,17 +5,13 @@
  * Resolves a public storefront (tenant slug + location slug) to its
  * tenant/location ids + the assembled
  * menu, store settings (incl. fulfillment: hours, prep, zones), and payment
- * settings, via the DB abstraction (mock driver). This is what the storefront
- * loads to render the menu + drive checkout/scheduling. No env vars required.
+ * settings, via the DB abstraction (mock driver). The storefront page renders
+ * the same payload on the server (`loadStorefrontPayload`); the client uses
+ * this route to refresh it. No env vars required.
  */
 import { NextResponse } from "next/server";
-import { getPosDriver } from "@/lib/db";
-import { demoModeInfo } from "@/lib/demo/mode";
-import { isCardReady } from "@/lib/payments/connect";
-import { onlineRailAvailable } from "@/lib/payments/online-rails";
 import { resolveStorefrontLocation } from "@/lib/shop/resolve-location";
-import { onlinePaymentAllowed } from "@/lib/shop/training-online";
-import { giftCardsEnabled } from "@/lib/giftcards/limits";
+import { loadStorefrontPayload } from "@/lib/shop/storefront-payload";
 
 export const runtime = "nodejs";
 
@@ -31,45 +27,7 @@ export async function GET(request: Request) {
       { status: resolved.status },
     );
   }
-  const { location } = resolved;
-
-  const driver = getPosDriver();
-
-  const [menu, settings, paymentSettings, cardReady] = await Promise.all([
-    driver.getMenu(location.tenant_id, location.id),
-    driver.getStoreSettings(location.tenant_id, location.id),
-    driver.getPaymentSettings(location.tenant_id, location.id),
-    // Server-computed card-readiness only (never the account id): lets the
-    // storefront hide Card when it would be refused. Always true when simulated.
-    isCardReady(location.tenant_id),
-  ]);
-
-  return NextResponse.json(
-    {
-      location,
-      menu,
-      settings,
-      paymentSettings,
-      // A rail the training gate refuses (simulated on a live database, audit
-      // H3) is reported not ready, so the storefront hides it.
-      cardReady:
-        cardReady && onlinePaymentAllowed(location.tenant_id, "stripe_online"),
-      // Unconfigured crypto rails are hidden (they would simulate; the payments
-      // route refuses them unless the whole environment is a simulation).
-      cryptoReady: {
-        crypto_onchain_usdc:
-          onlineRailAvailable("crypto_onchain_usdc") &&
-          onlinePaymentAllowed(location.tenant_id, "crypto_onchain_usdc"),
-        crypto_coinbase:
-          onlineRailAvailable("crypto_coinbase") &&
-          onlinePaymentAllowed(location.tenant_id, "crypto_coinbase"),
-      },
-      driver: driver.name,
-      // Gift cards / store credit can be bought and applied at checkout.
-      giftCards: giftCardsEnabled(),
-      // Display only: the "payments are simulated" note shows just in training.
-      demo: demoModeInfo().banner,
-    },
-    { headers: { "Cache-Control": "no-store" } },
-  );
+  return NextResponse.json(await loadStorefrontPayload(resolved.location), {
+    headers: { "Cache-Control": "no-store" },
+  });
 }

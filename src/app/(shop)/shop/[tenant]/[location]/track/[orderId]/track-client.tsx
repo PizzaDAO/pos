@@ -18,7 +18,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { formatMoney } from "@/lib/pricing";
 import { useOrderTracking } from "@/lib/store/use-order-tracking";
-import { useShop } from "@/lib/store/use-shop";
+import { formatStoreDateTime } from "@/lib/shop/scheduling";
 import { storefrontPath, type StorefrontRef } from "@/lib/shop/storefront";
 import { startPolling } from "@/lib/realtime/visibility";
 
@@ -68,12 +68,17 @@ function currentIndex(
 export function TrackClient({
   store,
   orderId,
+  storeName = "the menu",
+  storeTimeZone,
 }: {
   store: StorefrontRef;
   orderId: string;
+  /** Resolved on the server (no client fetch of the whole storefront). */
+  storeName?: string;
+  /** The location's IANA zone: promised times show in store time. */
+  storeTimeZone?: string | null;
 }) {
   const { data, loading } = useOrderTracking(orderId);
-  const storeName = useShop(store).data?.location.name ?? "the menu";
   const [cancelling, setCancelling] = useState(false);
   const [cancelError, setCancelError] = useState<string | null>(null);
   const awaiting = data?.order.status === "awaiting_payment";
@@ -221,11 +226,10 @@ export function TrackClient({
         <h1 className="text-2xl font-bold">Order {order.order_number}</h1>
         {promised && (
           <p className="mt-1 text-sm text-muted-foreground">
+            {/* Dated and in store time (audit P2-15): a scheduled order can
+                be days out, and the customer may be in another zone. */}
             {isDelivery ? "Arriving" : "Ready"} around{" "}
-            {new Date(promised).toLocaleTimeString(undefined, {
-              hour: "numeric",
-              minute: "2-digit",
-            })}
+            {formatStoreDateTime(promised, storeTimeZone)}
           </p>
         )}
       </header>
