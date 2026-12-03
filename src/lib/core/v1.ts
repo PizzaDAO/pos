@@ -14,7 +14,8 @@
  * hosted payment sessions, the payments account and `recordExternal`), customers
  * (read + `upsert`), staff (read, `verifyPin`, `setPin`), drawer sessions,
  * deliveries (read + `updateStatus`), sales (summary, daily, hourly, items), tips
- * (list), kitchen load, allergen publication (stored and announced only).
+ * (list), kitchen load, allergen publication (stored and announced; shown on a
+ * storefront only where an owner turned allergen display on).
  * Declared but unsupported by POS answer 501 CAPABILITY_UNSUPPORTED:
  * orders.updateStatus, events.list (events go out by webhook).
  * `staff.verifyPin` is a HUB_ROUTES operation: it is added to the route table by
@@ -495,7 +496,7 @@ const handlers: Partial<Record<V1Operation | ExtraOperation, Handler>> = {
         "Order status transitions are driven by the KDS/terminal, not /v1.",
         "Custom fee lines (`fees`) are charged to the customer and included in the order total; tax_exempt orders need the literal orders:discount scope.",
         "Hold reasons: awaiting_payment and scheduled (up to 30 days) for any caller; manual only for terminals. `fire_at` is stored and echoed, POS does not release at that time.",
-        "Allergen matrices are stored and announced (menu.allergens.published); POS shows them nowhere.",
+        "Allergen matrices are stored and announced (menu.allergens.published); a location shows them on its storefront and till only after an owner turns allergen display on (off by default).",
         "Tip facts carry processing_fee_cents = 0: POS holds no card-processing fee data.",
       ],
     };
@@ -1518,8 +1519,9 @@ const handlers: Partial<Record<V1Operation | ExtraOperation, Handler>> = {
 
   /**
    * PUT /catalog/allergens (backofhouse): store the allergen matrix and announce
-   * `menu.allergens.published`. STORED AND ANNOUNCED ONLY: no POS surface shows
-   * allergens to a guest (decision 2026-11-01). Same version + hash replays (200);
+   * `menu.allergens.published`. Guests see the latest matrix only at a location
+   * whose owner turned allergen display on, with the fixed disclaimer (decision
+   * D1, 2026-12-03, replacing 2026-11-01's "store and announce only"). Same version + hash replays (200);
    * same version with another hash is IDEMPOTENCY_CONFLICT; a target (item, size or
    * modifier) or location that is not this tenant's is refused as a whole and
    * nothing is written (checked in SQL: the service key bypasses RLS). A token

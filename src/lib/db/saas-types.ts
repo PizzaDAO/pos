@@ -219,7 +219,9 @@ export type AuditAction =
   | "order_comp"
   | "order_discount"
   // A location's refund / comp / void approval thresholds changed.
-  | "adjustment_policy_change";
+  | "adjustment_policy_change"
+  // A location's storefront allergen display turned on (disclaimer accepted) or off.
+  | "allergen_display_change";
 
 
 /**

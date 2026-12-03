@@ -58,6 +58,9 @@ import type {
   Payment,
   PaymentSessionRow,
   AllergenPublicationRecord,
+  AllergenDisplaySetting,
+  AllergenRow,
+  LatestAllergens,
   PaymentSettings,
   TerminalLocation,
   TerminalReader,
@@ -514,6 +517,35 @@ function mapAllergenPublication(r: Row): AllergenPublicationRecord {
   };
 }
 
+function mapAllergenRow(r: Row): AllergenRow {
+  return {
+    target_type: r.target_type as AllergenRow["target_type"],
+    target_id: r.target_id as string,
+    contains: (r.contains as string[] | null) ?? [],
+    may_contain: (r.may_contain as string[] | null) ?? [],
+    tags: (r.tags as string[] | null) ?? [],
+  };
+}
+
+/** PostgREST "table not in the schema cache" or Postgres "undefined_table". */
+export function isMissingRelation(err: { code?: string; message?: string }): boolean {
+  return err.code === "PGRST205" || err.code === "42P01";
+}
+
+function mapAllergenDisplay(r: Row): AllergenDisplaySetting {
+  return {
+    tenant_id: r.tenant_id as string,
+    location_id: r.location_id as string,
+    enabled: r.enabled === true,
+    disclaimer_version: (r.disclaimer_version as string | null) ?? null,
+    accepted_at: (r.accepted_at as string | null) ?? null,
+    accepted_by_user_id: (r.accepted_by_user_id as string | null) ?? null,
+    accepted_by_staff_id: (r.accepted_by_staff_id as string | null) ?? null,
+    accepted_by_label: (r.accepted_by_label as string | null) ?? null,
+    updated_at: r.updated_at as string,
+  };
+}
+
 function mapSubscription(r: Row): Subscription {
   return {
     id: r.id as string,
@@ -736,6 +768,17 @@ export function createSupabaseDriver(config: SupabaseDriverConfig): PosDriver {
       return null;
     }
   }
+
+  /**
+   * Allergen matrices, per instance: tenant -> rows of one publication. Rows
+   * only change with a new publication (a menu import may also drop rows of
+   * deleted targets, which are no longer on the menu), so a hit is reused while
+   * the latest publication id is unchanged and the entry is young.
+   */
+  let allergenTableMissingLogged = false;
+  const ALLERGEN_CACHE_TTL_MS = 5 * 60_000;
+  const ALLERGEN_CACHE_MAX = 200;
+  const allergenCache = new Map<string, { pubId: string; at: number; rows: AllergenRow[] }>();
 
   async function getMenuCached(
     tenantId: string,
@@ -3200,6 +3243,89 @@ export function createSupabaseDriver(config: SupabaseDriverConfig): PosDriver {
           .maybeSingle(),
       ) as Row | null;
       return r ? mapAllergenPublication(r) : null;
+    },
+
+    async getLatestAllergens(tenantId): Promise<LatestAllergens | null> {
+      const p = unwrap(
+        await sb
+          .from("menu_allergen_publications")
+          .select("*")
+          .eq("tenant_id", tenantId)
+          .order("published_at", { ascending: false })
+          .order("id", { ascending: false })
+          .limit(1)
+          .maybeSingle(),
+      ) as Row | null;
+      if (!p) return null;
+      const publication = mapAllergenPublication(p);
+      const hit = allergenCache.get(tenantId);
+      if (hit && hit.pubId === publication.id && Date.now() - hit.at < ALLERGEN_CACHE_TTL_MS) {
+        return { publication, rows: structuredClone(hit.rows) };
+      }
+      const rows = (
+        await fetchAllPages<Row>(async (from, to) =>
+          unwrap(
+            await sb
+              .from("menu_allergen_rows")
+              .select("*")
+              .eq("tenant_id", tenantId)
+              .eq("publication_id", publication.id)
+              .order("target_type")
+              .order("target_id")
+              .range(from, to),
+          ) as Row[],
+        )
+      ).map(mapAllergenRow);
+      allergenCache.delete(tenantId);
+      if (allergenCache.size >= ALLERGEN_CACHE_MAX) {
+        const oldest = allergenCache.keys().next().value;
+        if (oldest !== undefined) allergenCache.delete(oldest);
+      }
+      allergenCache.set(tenantId, { pubId: publication.id, at: Date.now(), rows: structuredClone(rows) });
+      return { publication, rows };
+    },
+
+    async getAllergenDisplay(tenantId, locationId) {
+      const res = await sb
+        .from("location_allergen_display")
+        .select("*")
+        .eq("tenant_id", tenantId)
+        .eq("location_id", locationId)
+        .maybeSingle();
+      // Migration not applied yet: silently "off" (logged once per instance).
+      if (res.error && isMissingRelation(res.error)) {
+        if (!allergenTableMissingLogged) {
+          allergenTableMissingLogged = true;
+          console.warn(
+            "[allergens] location_allergen_display is missing (migration 20261204000600 not applied); allergen display is off",
+          );
+        }
+        return null;
+      }
+      const r = unwrap(res) as Row | null;
+      return r ? mapAllergenDisplay(r) : null;
+    },
+
+    async setAllergenDisplay(tenantId, locationId, change) {
+      // Upsert writes only the given columns on conflict: turning off keeps
+      // the last acceptance on record.
+      const r = unwrap(
+        await sb
+          .from("location_allergen_display")
+          .upsert(
+            {
+              tenant_id: tenantId,
+              location_id: locationId,
+              enabled: change.enabled,
+              updated_at: nowIso(),
+              ...(change.enabled ? change.acceptance : {}),
+            },
+            { onConflict: "tenant_id,location_id" },
+          )
+          .select()
+          .single(),
+      ) as Row;
+      return mapAllergenDisplay(r);
     },
 
     async saveQuote(quote) {

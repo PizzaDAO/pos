@@ -52,6 +52,7 @@ import type {
   PaymentSessionRow,
   AllergenPublicationRecord,
   AllergenRow,
+  AllergenDisplaySetting,
   PaymentSettings,
   RefundReservation,
   StoredQuote,
@@ -342,6 +343,10 @@ const deliveries = new Map<string, DeliveryRecord>();
 const allergenPublications = new Map<string, AllergenPublicationRecord>();
 /** The latest published matrix per tenant. */
 const allergenRows = new Map<string, AllergenRow[]>();
+/** The latest publication id per tenant (the one `allergenRows` belongs to). */
+const latestAllergenPublication = new Map<string, string>();
+/** Storefront allergen display per `${tenant}:${location}`. */
+const allergenDisplay = new Map<string, AllergenDisplaySetting>();
 let orderSeq = 0;
 
 /**
@@ -2413,12 +2418,47 @@ export const mockDriver: PosDriver = {
     };
     allergenPublications.set(pub.id, pub);
     allergenRows.set(tenantId, input.rows.map((r) => ({ ...r })));
+    latestAllergenPublication.set(tenantId, pub.id);
     return { outcome: "ok", publication: { ...pub } };
   },
 
   async getAllergenPublication(tenantId, id) {
     const p = allergenPublications.get(id);
     return p && p.tenant_id === tenantId ? { ...p } : null;
+  },
+
+  async getLatestAllergens(tenantId) {
+    const id = latestAllergenPublication.get(tenantId);
+    const p = id ? allergenPublications.get(id) : undefined;
+    if (!p || p.tenant_id !== tenantId) return null;
+    return {
+      publication: { ...p },
+      rows: (allergenRows.get(tenantId) ?? []).map((r) => structuredClone(r)),
+    };
+  },
+
+  async getAllergenDisplay(tenantId, locationId) {
+    const s = allergenDisplay.get(`${tenantId}:${locationId}`);
+    return s ? { ...s } : null;
+  },
+
+  async setAllergenDisplay(tenantId, locationId, change) {
+    const key = `${tenantId}:${locationId}`;
+    const prev = allergenDisplay.get(key);
+    const next: AllergenDisplaySetting = {
+      tenant_id: tenantId,
+      location_id: locationId,
+      disclaimer_version: prev?.disclaimer_version ?? null,
+      accepted_at: prev?.accepted_at ?? null,
+      accepted_by_user_id: prev?.accepted_by_user_id ?? null,
+      accepted_by_staff_id: prev?.accepted_by_staff_id ?? null,
+      accepted_by_label: prev?.accepted_by_label ?? null,
+      ...(change.enabled ? change.acceptance : {}),
+      enabled: change.enabled,
+      updated_at: nowIso(),
+    };
+    allergenDisplay.set(key, next);
+    return { ...next };
   },
 
   async saveQuote(quote) {
@@ -4014,6 +4054,14 @@ export function resetMockPayments(): void {
   printers.clear();
   printJobs.clear();
   printSettings.clear();
+}
+
+/** Test helper: clear allergen publications and display settings. */
+export function resetMockAllergens(): void {
+  allergenPublications.clear();
+  allergenRows.clear();
+  latestAllergenPublication.clear();
+  allergenDisplay.clear();
 }
 
 /** Test helper: clear customers, magic-link tokens, and deliveries. */

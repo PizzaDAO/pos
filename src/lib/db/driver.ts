@@ -47,6 +47,9 @@ import type {
   AllergenRow,
   AllergenPublicationRecord,
   AllergenPublishResult,
+  AllergenDisplaySetting,
+  AllergenDisplayChange,
+  LatestAllergens,
   DeliveryPatch,
   DeliveryTransitionResult,
 } from "./payment-types";
@@ -965,6 +968,26 @@ export interface PosDriver {
     tenantId: string,
     id: string,
   ): Promise<AllergenPublicationRecord | null>;
+  /**
+   * The tenant's most recent allergen publication and its rows (the stored
+   * matrix), or null when it never published. Always filtered by `tenantId`
+   * (the service key bypasses RLS).
+   */
+  getLatestAllergens(tenantId: string): Promise<LatestAllergens | null>;
+  /** A location's storefront allergen display setting, or null (never set = off). */
+  getAllergenDisplay(
+    tenantId: string,
+    locationId: string,
+  ): Promise<AllergenDisplaySetting | null>;
+  /**
+   * Turn a location's allergen display on (with the owner's acceptance of the
+   * disclaimer) or off. Turning off keeps the last acceptance on record.
+   */
+  setAllergenDisplay(
+    tenantId: string,
+    locationId: string,
+    change: AllergenDisplayChange,
+  ): Promise<AllergenDisplaySetting>;
 
   /** Persist a validated quote request (idempotent on id). */
   saveQuote(quote: StoredQuote): Promise<void>;

@@ -43,6 +43,11 @@ function fakeClient() {
       type F = { col: string; op: "eq" | "in" | "is" | "notin"; val: unknown };
       const filters: F[] = [];
       let patch: Record<string, unknown> | null = null;
+      let upsertRow: Record<string, unknown> | null = null;
+      let conflict = "";
+      const orders: string[] = [];
+      let limit: number | null = null;
+      let offset = 0;
       let single = false;
       const q: Record<string, unknown> = {};
       q.select = () => q;
@@ -52,8 +57,16 @@ function fakeClient() {
       q.is = (col: string, val: unknown) => (filters.push({ col, op: "is", val }), q);
       q.not = (col: string, op: string, val: string) =>
         (filters.push({ col, op: "notin", val: val.replace(/[()]/g, "").split(",") }), q);
-      q.order = () => q;
+      q.upsert = (row: Record<string, unknown>, opts?: { onConflict?: string }) => (
+        (upsertRow = row), (conflict = opts?.onConflict ?? "id"), q
+      );
+      q.order = (col: string, opts?: { ascending?: boolean }) => (
+        orders.push(`${col} ${opts?.ascending === false ? "desc" : "asc"}`), q
+      );
+      q.limit = (n: number) => ((limit = n), q);
+      q.range = (from: number, to: number) => ((offset = from), (limit = to - from + 1), q);
       q.maybeSingle = () => ((single = true), q);
+      q.single = () => ((single = true), q);
       q.then = (res: (v: unknown) => unknown, rej: (e: unknown) => unknown) => run().then(res, rej);
       async function run() {
         try {
@@ -68,7 +81,13 @@ function fakeClient() {
             })
             .join(" and ");
           let sql: string;
-          if (patch) {
+          if (upsertRow) {
+            const cols = Object.keys(upsertRow);
+            for (const c of cols) params.push(jsonParam(upsertRow[c]));
+            sql =
+              `insert into public.${table} (${cols.join(", ")}) values (${cols.map((_, i) => `$${i + 1}`).join(", ")}) ` +
+              `on conflict (${conflict}) do update set ${cols.map((c) => `${c} = excluded.${c}`).join(", ")} returning *`;
+          } else if (patch) {
             const sets = Object.entries(patch).map(([k, v]) => {
               params.push(jsonParam(v));
               return `${k} = $${params.length}`;
@@ -76,6 +95,8 @@ function fakeClient() {
             sql = `update public.${table} set ${sets.join(", ")} where ${where} returning *`;
           } else {
             sql = `select * from public.${table}${where ? ` where ${where}` : ""}`;
+            if (orders.length) sql += ` order by ${orders.join(", ")}`;
+            if (limit !== null) sql += ` limit ${limit} offset ${offset}`;
           }
           const rows = (await db.query(sql, params)).rows.map((r) =>
             Object.fromEntries(Object.entries(r).map(([k, v]) => [k, v instanceof Date ? v.toISOString() : v])),
@@ -193,6 +214,52 @@ describe.skipIf(!PGLITE)("supabase driver phase 4 on PGlite", () => {
       expect((await driver.getAllergenPublication(T, a.publication.id))!.row_count).toBe(1);
       expect(await driver.getAllergenPublication(T2, a.publication.id)).toBeNull();
     }
+  });
+
+  it("getLatestAllergens: the latest publication's rows of THIS tenant only", async () => {
+    const item = (await db.query("select id from public.menu_items where tenant_id = $1 limit 1", [T])).rows[0]!.id as string;
+    const pub = (v: string, contains: string[]) =>
+      driver.publishAllergens(T, {
+        version: v,
+        payload_hash: `hash-${v}-latest00`,
+        location_ids: null,
+        published_by: "backofhouse",
+        rows: [{ target_type: "item", target_id: item, contains, may_contain: ["sesame"], tags: [] }],
+      });
+    expect((await pub("lat-1", ["fish"])).outcome).toBe("ok");
+    expect((await pub("lat-2", ["milk"])).outcome).toBe("ok");
+    const latest = await driver.getLatestAllergens(T);
+    expect(latest!.publication.version).toBe("lat-2");
+    expect(latest!.rows).toEqual([
+      { target_type: "item", target_id: item, contains: ["milk"], may_contain: ["sesame"], tags: [] },
+    ]);
+    // Another tenant (the service key bypasses RLS: the driver filters).
+    expect(await driver.getLatestAllergens(T2)).toBeNull();
+  });
+
+  it("allergen display: off by default; on needs an acceptance (DB check); off keeps it", async () => {
+    expect(await driver.getAllergenDisplay(T, loc)).toBeNull();
+    const on = await driver.setAllergenDisplay(T, loc, {
+      enabled: true,
+      acceptance: {
+        disclaimer_version: "d1-abcdef01",
+        accepted_at: "2026-12-04T10:00:00.000Z",
+        accepted_by_user_id: "user-1",
+        accepted_by_staff_id: null,
+        accepted_by_label: "Owner (o@example.com)",
+      },
+    });
+    expect(on).toMatchObject({ enabled: true, disclaimer_version: "d1-abcdef01", accepted_by_label: "Owner (o@example.com)" });
+    const off = await driver.setAllergenDisplay(T, loc, { enabled: false });
+    expect(off).toMatchObject({ enabled: false, disclaimer_version: "d1-abcdef01", accepted_by_user_id: "user-1" });
+    expect(await driver.getAllergenDisplay(T2, loc)).toBeNull();
+    // The table refuses "on" without an acceptance, whatever the caller.
+    await expect(
+      db.query(
+        "insert into public.location_allergen_display (tenant_id, location_id, enabled) values ($1, $2, true)",
+        [T2, loc],
+      ),
+    ).rejects.toThrow(/location_allergen_display_accepted/);
   });
 
   it("transitionDelivery is a compare-and-set that never reopens a finished delivery", async () => {

@@ -15,6 +15,7 @@ import {
   type StoreSettings,
 } from "@/lib/db";
 import type { MenuAvailability } from "@/lib/menu-availability";
+import type { MenuAllergens } from "@/lib/allergens/display";
 
 export interface MenuResponse {
   menu: Menu;
@@ -23,6 +24,8 @@ export interface MenuResponse {
   /** Ids 86'd at this location (absent on an old cached response). */
   unavailable?: MenuAvailability;
   driver: string;
+  /** Published allergens; absent unless the owner turned display on. */
+  allergens?: MenuAllergens;
 }
 
 /** How often the till re-reads the menu (picks up 86 / un-86). */
