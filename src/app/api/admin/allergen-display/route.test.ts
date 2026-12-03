@@ -17,6 +17,10 @@ import {
   ALLERGEN_DISPLAY_NOT_AVAILABLE,
 } from "@/lib/allergens/display";
 import { loadMenuAllergens } from "@/lib/allergens/load";
+import {
+  getStorefrontLocation,
+  loadStorefrontPayload,
+} from "@/lib/shop/storefront-payload";
 
 const gate = vi.hoisted(() => ({ role: "owner" as string | null, ok: true }));
 vi.mock("@/lib/auth/admin-gate", async (orig) => ({
@@ -339,6 +343,24 @@ describe("menu payloads", () => {
       )
     ).json();
     expect(till.allergens.version).toBe("v2");
+  });
+
+  it("the server-rendered storefront payload carries allergens when on (same as the API)", async () => {
+    const item = await itemWithSizesAndMods();
+    await publish("v1", item);
+    const location = (await getStorefrontLocation(
+      "tonys-pizza",
+      "tonys-downtown",
+    ))!;
+    expect("allergens" in (await loadStorefrontPayload(location))).toBe(false);
+    await turnOn();
+    const ssr = await loadStorefrontPayload(location);
+    expect(ssr.allergens!.version).toBe("v1");
+    expect(ssr.allergens!.items[item.id]).toEqual({
+      contains: ["wheat", "fish"],
+      may_contain: [],
+    });
+    expect(await shopJson()).toEqual(JSON.parse(JSON.stringify(ssr)));
   });
 
   it("per location: another location of the tenant stays off", async () => {
