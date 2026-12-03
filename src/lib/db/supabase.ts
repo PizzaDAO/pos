@@ -1473,7 +1473,7 @@ export function createSupabaseDriver(config: SupabaseDriverConfig): PosDriver {
         );
       } else {
         // Pending claim: remember which email may claim it (migration
-        // 20261204000100). Before that migration the claim link still works;
+        // 20261204000200). Before that migration the claim link still works;
         // only resend and the pending-owner gates are unavailable.
         const res = await sb
           .from("tenants")
