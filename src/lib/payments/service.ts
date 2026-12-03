@@ -976,12 +976,17 @@ export async function submitUsdcTxHash(
 
 /** Watcher step for a real USDC tender: re-verify its linked transfer. */
 async function settleUsdcTender(payment: Payment): Promise<Payment | null> {
+  // Only a PENDING tender is judged: a canceled/failed one is never reopened or
+  // captured by a later look at the chain.
+  if (payment.status !== "pending") return payment;
   if (!payment.crypto_tx_hash) return payment; // no transfer reported yet
   const verdict = await verifyUsdcTransfer(payment, payment.crypto_tx_hash);
   if (verdict.status === "rejected") {
     // Only a reverted tx fails the tender. Any other refusal (checked when the
     // hash was linked, so a tx that was not mined then, or a reorg) is never
-    // captured: the tender stays pending and is alerted for review.
+    // captured: the tender stays pending and is alerted for review (once per
+    // reason, not on every watcher poll).
+    if (payment.raw?.usdc_reject_reason === verdict.reason) return payment;
     captureError(new Error(`USDC transfer does not verify: ${verdict.reason}`), {
       scope: "usdc-verify",
       paymentId: payment.id,

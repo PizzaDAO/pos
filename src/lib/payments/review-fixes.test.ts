@@ -473,3 +473,26 @@ describe("8: refunds", () => {
     expect((await refundPOST(mk("bad id with spaces!!"))).status).toBe(422);
   });
 });
+
+describe("audit P2-11 review: real USDC cannot be started at the till either", () => {
+  it("an in-store USDC tender is refused (409) once USDC is really configured", async () => {
+    vi.stubEnv("BASE_RPC_URL", "http://rpc.example");
+    vi.stubEnv("CRYPTO_PAY_TO_ADDRESS", "0x1111111111111111111111111111111111111111");
+    const orderId = await seedOrder("in_store");
+    const res = await paymentsPOST(
+      payReq(orderId, { paymentId: "till-usdc-real", rail: "crypto_onchain_usdc", amountCents: 2500 }),
+    );
+    expect(res.status).toBe(409);
+    expect((await res.json()).code).toBe("usdc_unavailable");
+    expect(await getPosDriver().getPayment("till-usdc-real")).toBeNull();
+  });
+
+  it("simulated (unconfigured) USDC still works at the till", async () => {
+    const orderId = await seedOrder("in_store");
+    const res = await paymentsPOST(
+      payReq(orderId, { paymentId: "till-usdc-sim", rail: "crypto_onchain_usdc", amountCents: 2500 }),
+    );
+    expect(res.status).toBe(201);
+    expect((await getPosDriver().getPayment("till-usdc-sim"))?.simulated).toBe(true);
+  });
+});

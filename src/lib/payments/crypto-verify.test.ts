@@ -23,7 +23,7 @@ import {
 } from "./service";
 import { ERC20_TRANSFER_TOPIC, decimalToCents } from "./crypto-verify";
 import { onlineRailAvailable } from "./online-rails";
-import { onchainSettingsValid } from "./env";
+import { inStoreUsdcAvailable, onchainSettingsValid } from "./env";
 import { requirePaymentRail } from "./registry";
 import { POST as coinbaseWebhookPOST } from "@/app/api/payments/coinbase/webhook/route";
 import "./rails";
@@ -75,8 +75,8 @@ interface FakeTx {
 /** Fake Base JSON-RPC + Coinbase Commerce API behind `fetch`. */
 const chain: {
   head: number;
-  /** `safe` block height; null = the RPC does not support the tag. */
-  safe: number | null;
+  /** `safe` block height; null = the RPC does not support the tag; "broken" = it fails. */
+  safe: number | null | "broken";
   txs: Map<string, FakeTx>;
   onReceipt?: () => Promise<void>;
 } = { head: 100, safe: null, txs: new Map<string, FakeTx>() };
@@ -112,6 +112,15 @@ function fakeFetch() {
         : null;
     }
     if (method === "eth_getBlockByNumber" && params[0] === "safe") {
+      if (chain.safe === "broken") {
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            error: { code: -32000, message: "header not found" },
+          }),
+        );
+      }
       if (chain.safe === null) {
         return new Response(
           JSON.stringify({
@@ -387,6 +396,55 @@ describe("L5: USDC capture verifies the on-chain transfer", () => {
     expect(after?.status).toBe("pending");
     expect(after?.raw?.usdc_reject_reason).toBe("wrong_recipient");
     expect(captureError).toHaveBeenCalled();
+  });
+
+  it("a failing `safe` lookup (not an unsupported tag) leaves the tx pending", async () => {
+    chain.safe = "broken";
+    chain.head = 200; // plenty of confirmations on latest: still not final
+    const t = await seedTender(await seedOrder());
+    chain.txs.set(hash(410), {
+      block: 90,
+      logs: [transferLog(USDC, PAY_TO, 25_000_000n)],
+    });
+    const saved = await submitUsdcTxHash(t.id, hash(410));
+    expect(saved?.status).toBe("pending");
+    expect(saved?.raw?.usdc_waiting).toBe("no_safe_block");
+    chain.safe = null; // node says the tag is unsupported: latest-minus-3 applies
+    expect((await refreshPaymentStatus(t.id))?.status).toBe("captured");
+  });
+
+  for (const status of ["canceled", "failed"] as const) {
+    it(`the watcher never reopens or captures a ${status} tender`, async () => {
+      const t = await seedTender(await seedOrder());
+      await submitUsdcTxHash(t.id, hash(411)); // not mined yet: linked, pending
+      const cur = await getPosDriver().getPayment(t.id);
+      await getPosDriver().upsertPayment({ ...cur!, status });
+      chain.txs.set(hash(411), {
+        block: 90,
+        logs: [transferLog(USDC, PAY_TO, 25_000_000n)],
+      });
+      expect((await refreshPaymentStatus(t.id))?.status).toBe(status);
+      expect(fetch).toHaveBeenCalledTimes(1); // only the submit's receipt lookup
+    });
+  }
+
+  it("a repeated refusal is alerted and written once, not on every poll", async () => {
+    const t = await seedTender(await seedOrder());
+    await submitUsdcTxHash(t.id, hash(412));
+    chain.txs.set(hash(412), {
+      block: 90,
+      logs: [transferLog(USDC, ATTACKER, 25_000_000n)],
+    });
+    await refreshPaymentStatus(t.id);
+    const first = await getPosDriver().getPayment(t.id);
+    expect(captureError).toHaveBeenCalledTimes(1);
+    await refreshPaymentStatus(t.id);
+    await refreshPaymentStatus(t.id);
+    expect(captureError).toHaveBeenCalledTimes(1);
+    expect((await getPosDriver().getPayment(t.id))?.updated_at).toBe(
+      first?.updated_at,
+    );
+    expect(first?.status).toBe("pending");
   });
 
   it("a tender canceled while the chain was being checked is not linked (conditional claim)", async () => {
@@ -685,11 +743,13 @@ describe("readiness reflects real configuration", () => {
     vi.stubEnv("CRYPTO_PAY_TO_ADDRESS", PAY_TO);
     expect(onchainSettingsValid()).toBe(true);
     expect(onlineRailAvailable("crypto_onchain_usdc")).toBe(false);
+    expect(inStoreUsdcAvailable()).toBe(false); // the till hides/refuses it too
   });
 
   it("unconfigured USDC still simulates in a whole-environment simulation", () => {
     vi.stubEnv("BASE_RPC_URL", "");
     vi.stubEnv("STRIPE_SECRET_KEY", "");
     expect(onlineRailAvailable("crypto_onchain_usdc")).toBe(true);
+    expect(inStoreUsdcAvailable()).toBe(true);
   });
 });

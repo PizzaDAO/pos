@@ -75,7 +75,7 @@ export type UsdcVerdict =
       paidUnits: string | null;
       confirmations: number;
       /** Why it cannot be judged yet (tx unmined, block not readable). */
-      waiting?: "not_found" | "no_block";
+      waiting?: "not_found" | "no_block" | "no_safe_block";
     }
   | { status: "rejected"; reason: UsdcRejectReason };
 
@@ -177,12 +177,16 @@ export async function verifyUsdcTransfer(
     return { status: "rejected", reason: "too_old" };
   }
 
-  // Final once the tx is at or below the chain's `safe` block; an RPC without
-  // the tag falls back to N confirmations on the latest block.
+  // Final once the tx is at or below the chain's `safe` block. Only a node that
+  // does not know the tag falls back to N confirmations on latest; any other
+  // failure to read the safe block leaves the tx pending (judged later).
+  if (receipt.safeBlock === "unavailable") {
+    return { status: "pending", paidUnits, confirmations, waiting: "no_safe_block" };
+  }
   const final =
-    receipt.safeBlock !== null
-      ? receipt.blockNumber <= receipt.safeBlock
-      : confirmations >= USDC_REQUIRED_CONFIRMATIONS;
+    receipt.safeBlock === "unsupported"
+      ? confirmations >= USDC_REQUIRED_CONFIRMATIONS
+      : receipt.blockNumber <= receipt.safeBlock;
   if (!final) return { status: "pending", paidUnits, confirmations };
   return { status: "captured", paidUnits, overpaid: paid > due, confirmations };
 }

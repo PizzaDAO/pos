@@ -205,6 +205,15 @@ export function isOnchainReady(): boolean {
 }
 
 /**
+ * Whether a till may START a USDC tender. Unconfigured USDC simulates (the
+ * terminal's demo path); a REAL (configured) one only once `isOnchainReady()`,
+ * so a real tender that could never settle is not opened in store either.
+ */
+export function inStoreUsdcAvailable(): boolean {
+  return !isOnchainConfigured() || isOnchainReady();
+}
+
+/**
  * Default platform-fee config used when a tenant has no stored override. Read
  * from PLATFORM_FEE_* env if present, else a sensible default (2.5% + $0.10).
  */

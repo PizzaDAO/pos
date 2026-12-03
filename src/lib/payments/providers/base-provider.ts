@@ -22,9 +22,10 @@ async function rpc<T>(method: string, params: unknown[]): Promise<T> {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
     },
-    async (res) => (await res.json()) as { result?: T; error?: { message: string } },
+    async (res) =>
+      (await res.json()) as { result?: T; error?: { message: string; code?: number } },
   );
-  if (json.error) throw new Error(`Base RPC error: ${json.error.message}`);
+  if (json.error) throw new BaseRpcError(json.error.message, json.error.code);
   return json.result as T;
 }
 
@@ -67,18 +68,42 @@ export interface TxLog {
   data: string;
 }
 
-/**
- * The chain's `safe` block height (unlikely to reorg), or null when the RPC does
- * not support the tag. A timeout is NOT swallowed (the caller retries later).
- */
-export async function getSafeBlockNumber(): Promise<number | null> {
-  try {
-    const block = await rpc<{ number: string } | null>("eth_getBlockByNumber", ["safe", false]);
-    return block?.number ? Number.parseInt(block.number, 16) : null;
-  } catch (err) {
-    if (err instanceof UpstreamTimeoutError) throw err;
-    return null;
+/** A JSON-RPC error answer from the Base node (keeps the error code). */
+export class BaseRpcError extends Error {
+  constructor(
+    message: string,
+    readonly code: number | undefined,
+  ) {
+    super(`Base RPC error: ${message}`);
+    this.name = "BaseRpcError";
   }
+}
+
+/** The node says it does not know the `safe` block tag (vs. any other failure). */
+function isUnsupportedTag(err: BaseRpcError): boolean {
+  return (
+    err.code === -32602 ||
+    /unsupported|not supported|invalid block (tag|number)|unknown block/i.test(err.message)
+  );
+}
+
+/**
+ * The chain's `safe` block height (unlikely to reorg). `"unsupported"` only when
+ * the node says it does not know the tag (the caller then counts confirmations
+ * on latest); any other failure (incl. a timeout or an empty answer) throws, so
+ * the tx is simply judged later.
+ */
+export async function getSafeBlockNumber(): Promise<number | "unsupported"> {
+  let block: { number?: string } | null;
+  try {
+    block = await rpc<{ number?: string } | null>("eth_getBlockByNumber", ["safe", false]);
+  } catch (err) {
+    if (err instanceof BaseRpcError && isUnsupportedTag(err)) return "unsupported";
+    throw err;
+  }
+  const n = block?.number ? Number.parseInt(block.number, 16) : NaN;
+  if (!Number.isFinite(n)) throw new Error("Base RPC returned no safe block.");
+  return n;
 }
 
 /**
@@ -91,7 +116,8 @@ export async function getMinedReceipt(txHash: string): Promise<{
   status: "success" | "reverted";
   blockNumber: number;
   headBlock: number;
-  safeBlock: number | null;
+  /** `unsupported`: the node lacks the tag; `unavailable`: it failed this time. */
+  safeBlock: number | "unsupported" | "unavailable";
   blockTimestamp: number | null;
   logs: TxLog[];
 } | null> {
@@ -104,7 +130,10 @@ export async function getMinedReceipt(txHash: string): Promise<{
   const blockNumber = Number.parseInt(receipt.blockNumber, 16);
   const [headBlock, safeBlock, block] = await Promise.all([
     getBlockNumber(),
-    getSafeBlockNumber(),
+    getSafeBlockNumber().catch((err) => {
+      if (err instanceof UpstreamTimeoutError) throw err;
+      return "unavailable" as const;
+    }),
     rpc<{ timestamp: string } | null>("eth_getBlockByNumber", [
       receipt.blockNumber,
       false,
