@@ -116,6 +116,7 @@ import type {
 } from "./saas-types";
 import { ONBOARDING_STEPS } from "./saas-types";
 import { buildStarterMenu } from "@/lib/saas/menu-template";
+import { isPlatformBlocked } from "@/lib/saas/tenant-status";
 import {
   buildSalesReport,
   locationBusinessDate,
@@ -1424,34 +1425,38 @@ export function createSupabaseDriver(config: SupabaseDriverConfig): PosDriver {
         ) as Row,
       );
 
+      // An EXISTING user is never attached as owner (audit 2026-11-18 P1-10):
+      // the tenant stays ownerless until that user claims it by the emailed
+      // link (src/lib/auth/owner-claim.ts).
       const email = input.ownerEmail.trim().toLowerCase();
-      let ownerRow = unwrap(
-        await sb.from("users").select("*").eq("email", email).maybeSingle(),
-      ) as Row | null;
-      if (!ownerRow) {
-        ownerRow = unwrap(
+      const existingUser = unwrap(
+        await sb.from("users").select("id").eq("email", email).limit(1),
+      ) as Row[];
+      let owner: User | null = null;
+      if (existingUser.length === 0) {
+        owner = mapUser(
+          unwrap(
+            await sb
+              .from("users")
+              .insert({ id: genUuid(), email, created_at: now })
+              .select()
+              .single(),
+          ) as Row,
+        );
+        // Owner membership so RLS lets them operate the tenant immediately.
+        unwrap(
           await sb
-            .from("users")
-            .insert({ id: genUuid(), email, created_at: now })
-            .select()
-            .single(),
-        ) as Row;
+            .from("memberships")
+            .insert({
+              id: genUuid(),
+              user_id: owner.id,
+              tenant_id: tenant.id,
+              role: "owner",
+              created_at: now,
+            })
+            .select(),
+        );
       }
-      const owner = mapUser(ownerRow);
-
-      // Owner membership so RLS lets them operate the tenant immediately.
-      unwrap(
-        await sb
-          .from("memberships")
-          .insert({
-            id: genUuid(),
-            user_id: owner.id,
-            tenant_id: tenant.id,
-            role: "owner",
-            created_at: now,
-          })
-          .select(),
-      );
 
       unwrap(
         await sb
@@ -1468,6 +1473,36 @@ export function createSupabaseDriver(config: SupabaseDriverConfig): PosDriver {
       );
 
       return { tenant, owner };
+    },
+
+    async claimTenantOwner(tenantId, userId) {
+      const tenant = await this.getTenant(tenantId);
+      if (!tenant) return "not_found";
+      const owners = unwrap(
+        await sb
+          .from("memberships")
+          .select("user_id")
+          .eq("tenant_id", tenantId)
+          .eq("role", "owner"),
+      ) as Row[];
+      if (owners.length > 0) {
+        return owners.some((r) => r.user_id === userId)
+          ? "claimed"
+          : "already_owned";
+      }
+      unwrap(
+        await sb
+          .from("memberships")
+          .insert({
+            id: genUuid(),
+            user_id: userId,
+            tenant_id: tenantId,
+            role: "owner",
+            created_at: nowIso(),
+          })
+          .select(),
+      );
+      return "claimed";
     },
 
     async setTenantStatus(tenantId, status, opts) {
@@ -1938,7 +1973,8 @@ export function createSupabaseDriver(config: SupabaseDriverConfig): PosDriver {
       // tenants.slug is globally unique; locations.slug is unique per tenant
       // (unique (tenant_id, slug)) — so the pair resolves at most one row.
       const tenant = await this.getTenantBySlug(tenantSlug);
-      if (!tenant) return null;
+      // A platform-suspended/cancelled tenant has no storefront (audit P1-8).
+      if (!tenant || isPlatformBlocked(tenant)) return null;
       const r = unwrap(
         await sb
           .from("locations")
@@ -1952,11 +1988,27 @@ export function createSupabaseDriver(config: SupabaseDriverConfig): PosDriver {
 
     async listLocationsBySlug(slug) {
       // NOT maybeSingle(): several tenants may share a location slug.
-      return (
-        unwrap(
-          await sb.from("locations").select("*").eq("slug", slug).limit(50),
-        ) as Row[]
-      ).map(mapLocation);
+      const rows = unwrap(
+        await sb.from("locations").select("*").eq("slug", slug).limit(50),
+      ) as Row[];
+      if (rows.length === 0) return [];
+      // Drop locations of platform-suspended/cancelled tenants (audit P1-8).
+      const tenantIds = [...new Set(rows.map((r) => r.tenant_id as string))];
+      const open = new Set(
+        (
+          unwrap(
+            await sb
+              .from("tenants")
+              .select("id, status, suspended_by_platform")
+              .in("id", tenantIds),
+          ) as Row[]
+        )
+          .filter((t) => !isPlatformBlocked(mapTenant(t)))
+          .map((t) => t.id as string),
+      );
+      return rows
+        .filter((r) => open.has(r.tenant_id as string))
+        .map(mapLocation);
     },
 
     async getMenu(tenantId, locationId, opts) {

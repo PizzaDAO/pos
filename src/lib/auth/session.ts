@@ -34,6 +34,7 @@ import {
   isSupabaseAuthConfigured,
 } from "./supabase-server";
 import { requestMemo } from "./request-memo";
+import { withoutBlockedTenants } from "@/lib/saas/tenant-status";
 
 /** The resolved current user + their tenant access, derived from the session. */
 export interface SessionUser {
@@ -134,7 +135,9 @@ export async function getCurrentUser(opts?: {
   const seedUser = await driver.getUserByEmail(email);
   if (!seedUser) return null;
   const [memberships, isPlatformAdmin] = await Promise.all([
-    driver.listMembershipsForUser(seedUser.id),
+    driver
+      .listMembershipsForUser(seedUser.id)
+      .then((ms) => withoutBlockedTenants(driver, ms)),
     driver.isPlatformAdmin(seedUser.id),
   ]);
   return {
@@ -158,8 +161,12 @@ async function resolveRealUser(): Promise<SessionUser | null> {
 
   const email = user.email ?? "";
   // auth.uid() == public.users.id (identity bridge). Resolve access by id.
+  // A platform-suspended or cancelled tenant's memberships do not count, so
+  // every tenant guard (till, KDS, admin) refuses it (audit 2026-11-18 P1-8).
   const [memberships, isPlatformAdmin, sessionRes] = await Promise.all([
-    driver.listMembershipsForUser(user.id),
+    driver
+      .listMembershipsForUser(user.id)
+      .then((ms) => withoutBlockedTenants(driver, ms)),
     driver.isPlatformAdmin(user.id),
     // The token was just verified by getUser(); read its sign-in time.
     supabase.auth.getSession().catch(() => null),

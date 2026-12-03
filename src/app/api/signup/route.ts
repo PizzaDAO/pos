@@ -8,7 +8,14 @@
  *
  * Actions (POST { action, ... }):
  *   create_business  { businessName, ownerEmail }  → new tenant + owner user,
- *                    plus an `onboardingToken` bound to the new tenant
+ *                    plus an `onboardingToken` bound to the new tenant. When
+ *                    the email already has a user, that user is NOT attached:
+ *                    the tenant is created ownerless (pending) and a claim
+ *                    link is emailed to it (D2; audit 2026-11-18 pos P1-10).
+ *                    The response never includes the owner and is the same
+ *                    shape either way (no account enumeration).
+ *   claim_owner      { token }  → the signed-in user whose email the claim
+ *                    token names becomes owner of that still-ownerless tenant
  *   add_location     { tenantId, name, address? }  → first location (own slug)
  *   import_menu      { tenantId }                   → starter template menu
  *   go_live          { tenantId }                   → activate + mark live
@@ -30,9 +37,12 @@ import {
   requireTenantAdminOrOnboarding,
   signOnboardingToken,
 } from "@/lib/auth/onboarding-token";
-import { enforceRateLimit, isEmail, recordAudit } from "@/lib/security";
+import { enforceSharedRateLimit, isEmail, recordAudit } from "@/lib/security";
 import { canAddLocation, resolveEntitlements } from "@/lib/saas/entitlements";
 import { signingSecret } from "@/lib/auth/signing-secret";
+import { isPlatformBlocked } from "@/lib/saas/tenant-status";
+import { ownerClaimMailer, verifyOwnerClaimToken } from "@/lib/auth/owner-claim";
+import { getCurrentUser } from "@/lib/auth/session";
 
 /**
  * Whether the platform suspended (or cancelled) this tenant — read from the
@@ -40,10 +50,7 @@ import { signingSecret } from "@/lib/auth/signing-secret";
  * platform's status change (never inferred from the audit log).
  */
 async function isPlatformSuspended(tenantId: string): Promise<boolean> {
-  const tenant = await getPosDriver().getTenant(tenantId);
-  if (!tenant) return true;
-  if (tenant.status === "cancelled") return true;
-  return tenant.status === "suspended" && tenant.suspended_by_platform === true;
+  return isPlatformBlocked(await getPosDriver().getTenant(tenantId));
 }
 
 export const runtime = "nodejs";
@@ -78,7 +85,13 @@ export async function GET(request: Request) {
 }
 
 interface SignupBody {
-  action: "create_business" | "add_location" | "import_menu" | "go_live";
+  action:
+    | "create_business"
+    | "claim_owner"
+    | "add_location"
+    | "import_menu"
+    | "go_live";
+  token?: unknown;
   businessName?: string;
   ownerEmail?: string;
   tenantId?: string;
@@ -100,8 +113,11 @@ export async function POST(request: Request) {
   const driver = getPosDriver();
 
   if (body.action === "create_business") {
-    // Public: creates a tenant row per call — rate-limit per IP.
-    const limited = enforceRateLimit(request, "auth");
+    // Public: creates a tenant row (and may send an email) per call —
+    // rate-limit per IP and per target email, across instances.
+    const limited = await enforceSharedRateLimit(request, "auth", {
+      keys: [typeof body.ownerEmail === "string" ? body.ownerEmail.trim() : null],
+    });
     if (limited) return limited;
     const businessName = body.businessName?.trim();
     const ownerEmail = body.ownerEmail?.trim();
@@ -130,11 +146,19 @@ export async function POST(request: Request) {
         businessName,
         ownerEmail,
       });
+      if (!owner) {
+        // The email already has a user: never attach it. Email that user a
+        // sign-in link that lands on the claim page (D2). Never throws.
+        await ownerClaimMailer.send({
+          tenantId: tenant.id,
+          email: ownerEmail.toLowerCase(),
+          appUrl: process.env.NEXT_PUBLIC_APP_URL ?? new URL(request.url).origin,
+        });
+      }
       const onboarding = await driver.getOnboarding(tenant.id);
       return NextResponse.json(
         {
           tenant,
-          owner,
           onboarding,
           onboardingToken: signOnboardingToken(tenant.id),
         },
@@ -146,6 +170,10 @@ export async function POST(request: Request) {
         { status: 500 },
       );
     }
+  }
+
+  if (body.action === "claim_owner") {
+    return claimOwner(request, body.token);
   }
 
   if (
@@ -261,4 +289,52 @@ export async function POST(request: Request) {
       { status: 500 },
     );
   }
+}
+
+/**
+ * claim_owner: the signed-in user named by a valid claim token becomes owner
+ * of the still-ownerless tenant (D2; audit 2026-11-18 pos P1-10).
+ */
+async function claimOwner(request: Request, token: unknown) {
+  const limited = await enforceSharedRateLimit(request, "auth");
+  if (limited) return limited;
+  const claim = verifyOwnerClaimToken(token);
+  if (!claim) {
+    return NextResponse.json(
+      { error: "This link is invalid or has expired." },
+      { status: 400 },
+    );
+  }
+  const user = await getCurrentUser();
+  if (!user) {
+    return NextResponse.json({ error: "Not signed in." }, { status: 401 });
+  }
+  if (user.email.trim().toLowerCase() !== claim.email) {
+    return NextResponse.json(
+      { error: "Sign in with the email this link was sent to." },
+      { status: 403 },
+    );
+  }
+  const driver = getPosDriver();
+  const tenant = await driver.getTenant(claim.tenantId);
+  if (!tenant || isPlatformBlocked(tenant)) {
+    return NextResponse.json({ error: "Business not found." }, { status: 404 });
+  }
+  const outcome = await driver.claimTenantOwner(claim.tenantId, user.id);
+  if (outcome === "not_found") {
+    return NextResponse.json({ error: "Business not found." }, { status: 404 });
+  }
+  if (outcome === "already_owned") {
+    return NextResponse.json(
+      { error: "This business already has an owner." },
+      { status: 409 },
+    );
+  }
+  await recordAudit({
+    actor: { id: user.id, label: user.email },
+    action: "membership_change",
+    tenantId: claim.tenantId,
+    detail: `Claimed ownership of "${tenant.name}" from the signup email link.`,
+  });
+  return NextResponse.json({ ok: true, tenantId: claim.tenantId });
 }

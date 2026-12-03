@@ -14,7 +14,7 @@
  */
 import { NextResponse } from "next/server";
 import { getPosDriver } from "@/lib/db";
-import { enforceRateLimit, isEmail, isUuid, readJsonBody } from "@/lib/security";
+import { enforceSharedRateLimit, isEmail, isUuid, readJsonBody } from "@/lib/security";
 import { resolveStorefrontLocation } from "@/lib/shop/resolve-location";
 import { ensureCustomer } from "@/lib/shop/auth";
 import {
@@ -32,7 +32,7 @@ export const runtime = "nodejs";
 export async function POST(request: Request) {
   const off = featureOff();
   if (off) return off;
-  const limited = enforceRateLimit(request, "orders");
+  const limited = await enforceSharedRateLimit(request, "orders");
   if (limited) return limited;
   const parsed = await readJsonBody(request);
   if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: parsed.status });

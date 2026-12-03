@@ -142,6 +142,7 @@ import {
   users as seedUsers,
 } from "./seed-data";
 import { buildStarterMenu } from "@/lib/saas/menu-template";
+import { isPlatformBlocked } from "@/lib/saas/tenant-status";
 import type { ImportChanges } from "@/lib/menu-import/apply";
 import type { MenuSnapshot } from "@/lib/menu-import/types";
 import { seedKitchenOrders } from "./kds-seed";
@@ -715,7 +716,7 @@ export const mockDriver: PosDriver = {
 
   async createTenant(
     input: CreateTenantInput,
-  ): Promise<{ tenant: Tenant; owner: User }> {
+  ): Promise<{ tenant: Tenant; owner: User | null }> {
     const now = nowIso();
     const slug = uniqueSlug(
       input.businessName,
@@ -731,13 +732,24 @@ export const mockDriver: PosDriver = {
     };
     tenants.push(tenant);
 
-    // Model the owner as a User + an owner Membership (so Phase 7/Supabase can
-    // make auth real). Reuse an existing user row if the email already exists.
+    // Model the owner as a User + an owner Membership. An EXISTING user is
+    // never attached (audit P1-10): the tenant stays ownerless until that
+    // user claims it through the emailed link.
     const email = input.ownerEmail.trim().toLowerCase();
-    let owner = [...usersById.values()].find((u) => u.email === email);
-    if (!owner) {
+    const existingUser = [...usersById.values()].some(
+      (u) => u.email.toLowerCase() === email,
+    );
+    let owner: User | null = null;
+    if (!existingUser) {
       owner = { id: genId("user"), email, created_at: now };
       usersById.set(owner.id, owner);
+      memberships.push({
+        id: genId("membership"),
+        user_id: owner.id,
+        tenant_id: tenant.id,
+        role: "owner",
+        created_at: now,
+      });
     }
 
     // Initialise onboarding at the first step.
@@ -750,7 +762,25 @@ export const mockDriver: PosDriver = {
       updated_at: now,
     });
 
-    return { tenant: { ...tenant }, owner: { ...owner } };
+    return { tenant: { ...tenant }, owner: owner ? { ...owner } : null };
+  },
+
+  async claimTenantOwner(tenantId, userId) {
+    if (!tenants.some((t) => t.id === tenantId)) return "not_found";
+    const owners = memberships.filter(
+      (m) => m.tenant_id === tenantId && m.role === "owner",
+    );
+    if (owners.length > 0) {
+      return owners.some((m) => m.user_id === userId) ? "claimed" : "already_owned";
+    }
+    memberships.push({
+      id: genId("membership"),
+      user_id: userId,
+      tenant_id: tenantId,
+      role: "owner",
+      created_at: nowIso(),
+    });
+    return "claimed";
   },
 
   async setTenantStatus(
@@ -1075,7 +1105,8 @@ export const mockDriver: PosDriver = {
     locationSlug: string,
   ): Promise<Location | null> {
     const tenant = tenants.find((t) => t.slug === tenantSlug);
-    if (!tenant) return null;
+    // A platform-suspended/cancelled tenant has no storefront (audit P1-8).
+    if (!tenant || isPlatformBlocked(tenant)) return null;
     const loc = locations.find(
       (l) => l.tenant_id === tenant.id && l.slug === locationSlug,
     );
@@ -1083,7 +1114,13 @@ export const mockDriver: PosDriver = {
   },
 
   async listLocationsBySlug(slug: string): Promise<Location[]> {
-    return locations.filter((l) => l.slug === slug).map((l) => ({ ...l }));
+    return locations
+      .filter(
+        (l) =>
+          l.slug === slug &&
+          !isPlatformBlocked(tenants.find((t) => t.id === l.tenant_id)),
+      )
+      .map((l) => ({ ...l }));
   },
 
   async getMenu(tenantId, locationId, opts): Promise<Menu> {

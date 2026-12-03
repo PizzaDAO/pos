@@ -21,7 +21,11 @@ import { getPosDriver } from "@/lib/db";
 import { requireTenantAccess } from "@/lib/auth/tenant-guard";
 import { recentlySignedIn } from "@/lib/auth/admin-gate";
 import { issueStaffPin, REAUTH_REQUIRED } from "@/lib/staff/manage";
-import { enforceRateLimit, readJsonBody, recordAudit } from "@/lib/security";
+import {
+  enforceSharedRateLimit,
+  readJsonBody,
+  recordAudit,
+} from "@/lib/security";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -54,7 +58,7 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  const limited = enforceRateLimit(request, "auth");
+  const limited = await enforceSharedRateLimit(request, "auth");
   if (limited) return limited;
   const parsed = await readJsonBody(request);
   if (!parsed.ok) {

@@ -45,7 +45,11 @@ import {
   resolveAdminUnlock,
   revokeAdminUnlock,
 } from "@/lib/auth/admin-gate";
-import { enforceRateLimit, readJsonBody, recordAudit } from "@/lib/security";
+import {
+  enforceSharedRateLimit,
+  readJsonBody,
+  recordAudit,
+} from "@/lib/security";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -81,7 +85,7 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  const limited = enforceRateLimit(request, "pin");
+  const limited = await enforceSharedRateLimit(request, "pin");
   if (limited) return limited;
   const parsed = await readJsonBody(request);
   if (!parsed.ok) {

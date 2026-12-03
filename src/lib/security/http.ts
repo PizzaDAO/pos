@@ -20,6 +20,7 @@ import {
   type RateLimitBucket,
   type RateLimitResult,
 } from "./rate-limit";
+import { sharedLimiter, type SharedRateLimiter } from "./shared-rate-limit";
 
 /** Best-effort client IP from proxy headers; falls back to a constant. */
 export function clientIp(headers: Headers): string {
@@ -61,36 +62,63 @@ export function enforceRateLimit(
   options: RateLimitOptions = {},
 ): NextResponse | null {
   if (!rateLimitEnabled()) return null;
-
   const rule = RATE_LIMIT_RULES[bucket];
+  const results = identitiesFor(request, bucket, options).map((id) =>
+    defaultLimiter.check(id, rule),
+  );
+  return tooManyRequests(results);
+}
+
+/** Per-IP identity plus any extra (lower-cased) account keys. */
+function identitiesFor(
+  request: Request,
+  bucket: RateLimitBucket,
+  options: RateLimitOptions,
+): string[] {
   const ip = clientIp(request.headers);
-  const identities = [
+  return [
     `${bucket}:ip:${ip}`,
     ...(options.keys ?? [])
       .filter((k): k is string => typeof k === "string" && k.length > 0)
       .map((k) => `${bucket}:key:${k.toLowerCase()}`),
   ];
+}
 
-  let blocked: RateLimitResult | null = null;
-  let tightest: RateLimitResult | null = null;
-  for (const id of identities) {
-    const res = defaultLimiter.check(id, rule);
-    if (!tightest || res.remaining < tightest.remaining) tightest = res;
-    if (!res.allowed) blocked = res;
-  }
+/** A 429 for the first blocked result, else null (proceed). */
+function tooManyRequests(results: RateLimitResult[]): NextResponse | null {
+  const blocked = results.find((r) => !r.allowed);
+  if (!blocked) return null;
+  const res = NextResponse.json(
+    { error: "Too many requests. Please slow down and try again shortly." },
+    { status: 429 },
+  );
+  res.headers.set("Retry-After", String(blocked.retryAfterSeconds));
+  applyHeaders(res.headers, blocked);
+  return res;
+}
 
-  if (blocked) {
-    const res = NextResponse.json(
-      { error: "Too many requests. Please slow down and try again shortly." },
-      { status: 429 },
-    );
-    res.headers.set("Retry-After", String(blocked.retryAfterSeconds));
-    applyHeaders(res.headers, blocked);
-    return res;
-  }
-
-  // Not blocked: nothing to return. (Informational headers are most useful on
-  // the 429; we keep the success path header-free to avoid coupling callers.)
-  void tightest;
-  return null;
+/**
+ * {@link enforceRateLimit} counted in the SHARED store (Postgres in real mode),
+ * so the limit holds across serverless instances (audit 2026-11-18 pos P1-9).
+ * Use it for the security-relevant public surfaces: signup, magic-link, PIN,
+ * order intake and tracking. Falls back to the per-instance window when the
+ * store is unreachable. `limiter`/`force` are test seams.
+ */
+export async function enforceSharedRateLimit(
+  request: Request,
+  bucket: RateLimitBucket,
+  options: RateLimitOptions & {
+    limiter?: SharedRateLimiter;
+    force?: boolean;
+  } = {},
+): Promise<NextResponse | null> {
+  if (!options.force && !rateLimitEnabled()) return null;
+  const rule = RATE_LIMIT_RULES[bucket];
+  const limiter = options.limiter ?? sharedLimiter();
+  const results = await Promise.all(
+    identitiesFor(request, bucket, options).map((id) =>
+      limiter.check(id, rule),
+    ),
+  );
+  return tooManyRequests(results);
 }

@@ -6,9 +6,12 @@
  * locationSlug}` pair (unambiguous). A bare legacy `locationSlug` is accepted
  * only when exactly one location across all tenants has that slug; when several
  * tenants share it the caller gets 409 (ambiguous) instead of a random tenant.
+ * A platform-suspended or cancelled tenant resolves to nothing (404): the
+ * driver's slug lookups skip it (audit 2026-11-18 pos P1-8).
  */
 import { getPosDriver, type Location, type Tenant } from "@/lib/db";
 import { storefrontPath } from "./storefront";
+import { isPlatformBlocked } from "@/lib/saas/tenant-status";
 
 export type ResolveLocationResult =
   | { ok: true; location: Location }
@@ -72,10 +75,12 @@ export async function resolveLegacyShopSlug(
   slug: string,
 ): Promise<LegacySlugResolution> {
   const driver = getPosDriver();
-  const [tenant, byLocation] = await Promise.all([
+  const [bySlug, byLocation] = await Promise.all([
     driver.getTenantBySlug(slug),
     driver.listLocationsBySlug(slug),
   ]);
+  // A platform-suspended/cancelled tenant has no storefront (audit P1-8).
+  const tenant = bySlug && !isPlatformBlocked(bySlug) ? bySlug : null;
   const tenantChoices: StoreChoice[] = tenant
     ? (await driver.listLocations(tenant.id)).map((location) => ({
         location,
