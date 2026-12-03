@@ -2713,6 +2713,26 @@ export function createSupabaseDriver(config: SupabaseDriverConfig): PosDriver {
       };
     },
 
+    async claimUsdcTxHash(paymentId, txHash) {
+      // Conditional: only a still-pending tender with no hash is linked.
+      const res = await sb
+        .from("payments")
+        .update({
+          crypto_tx_hash: txHash,
+          crypto_chain: "base",
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", paymentId)
+        .eq("status", "pending")
+        .is("crypto_tx_hash", null)
+        .select();
+      if (res.error?.message.includes("payments_usdc_tx_hash_uq")) {
+        throw new UsdcTxHashReusedError();
+      }
+      const rows = unwrap(res) as Row[];
+      return rows[0] ? mapPayment(rows[0]) : null;
+    },
+
     async upsertPayment(payment) {
       const existing = unwrap(
         await sb

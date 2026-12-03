@@ -23,6 +23,7 @@ import {
 } from "./service";
 import { ERC20_TRANSFER_TOPIC, decimalToCents } from "./crypto-verify";
 import { onlineRailAvailable } from "./online-rails";
+import { onchainSettingsValid } from "./env";
 import { requirePaymentRail } from "./registry";
 import { POST as coinbaseWebhookPOST } from "@/app/api/payments/coinbase/webhook/route";
 import "./rails";
@@ -67,10 +68,18 @@ interface FakeTx {
   logs: ReturnType<typeof transferLog>[];
   /** Block timestamp (s); defaults to now. */
   time?: number;
+  /** The node cannot return this tx's block yet. */
+  noBlock?: boolean;
 }
 
 /** Fake Base JSON-RPC + Coinbase Commerce API behind `fetch`. */
-const chain = { head: 100, txs: new Map<string, FakeTx>() };
+const chain: {
+  head: number;
+  /** `safe` block height; null = the RPC does not support the tag. */
+  safe: number | null;
+  txs: Map<string, FakeTx>;
+  onReceipt?: () => Promise<void>;
+} = { head: 100, safe: null, txs: new Map<string, FakeTx>() };
 const coinbaseCharges = new Map<string, Record<string, unknown>>();
 
 function fakeFetch() {
@@ -92,6 +101,7 @@ function fakeFetch() {
     let result: unknown = null;
     if (method === "eth_blockNumber") result = `0x${chain.head.toString(16)}`;
     if (method === "eth_getTransactionReceipt") {
+      await chain.onReceipt?.();
       const tx = chain.txs.get(String(params[0]).toLowerCase());
       result = tx
         ? {
@@ -101,11 +111,22 @@ function fakeFetch() {
           }
         : null;
     }
-    if (method === "eth_getBlockByNumber") {
+    if (method === "eth_getBlockByNumber" && params[0] === "safe") {
+      if (chain.safe === null) {
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            error: { message: "unsupported block tag" },
+          }),
+        );
+      }
+      result = { number: `0x${chain.safe.toString(16)}` };
+    } else if (method === "eth_getBlockByNumber") {
       const block = Number.parseInt(String(params[0]), 16);
       const tx = [...chain.txs.values()].find((t) => t.block === block);
       const time = tx?.time ?? Math.floor(Date.now() / 1000);
-      result = { timestamp: `0x${time.toString(16)}` };
+      result = tx?.noBlock ? null : { timestamp: `0x${time.toString(16)}` };
     }
     return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result }));
   });
@@ -178,6 +199,8 @@ beforeEach(() => {
   resetMockPayments();
   captureError.mockReset();
   chain.head = 100;
+  chain.safe = null;
+  chain.onReceipt = undefined;
   chain.txs.clear();
   coinbaseCharges.clear();
   vi.unstubAllEnvs();
@@ -207,16 +230,40 @@ describe("L5: USDC capture verifies the on-chain transfer", () => {
     expect((await getPosDriver().getOrder(orderId))?.status).toBe("paid");
   });
 
-  it("an overpayment captures and is flagged", async () => {
+  it("an overpayment within max(1 cent, 1%) captures and is flagged", async () => {
     const t = await seedTender(await seedOrder());
     chain.txs.set(hash(2), {
       block: 90,
-      logs: [transferLog(USDC, PAY_TO, 30_000_000n)],
+      logs: [transferLog(USDC, PAY_TO, 25_250_000n)], // +1% exactly
     });
     const saved = await submitUsdcTxHash(t.id, hash(2));
     expect(saved?.status).toBe("captured");
     expect(saved?.raw?.usdc_overpaid).toBe(true);
-    expect(saved?.raw?.usdc_paid_units).toBe("30000000");
+    expect(saved?.raw?.usdc_paid_units).toBe("25250000");
+  });
+
+  it("a small order tolerates a 1 cent overpayment", async () => {
+    const t = await seedTender(await seedOrder(50), { amount_cents: 50 });
+    chain.txs.set(hash(20), {
+      block: 90,
+      logs: [transferLog(USDC, PAY_TO, 510_000n)],
+    });
+    expect((await submitUsdcTxHash(t.id, hash(20)))?.status).toBe("captured");
+  });
+
+  it("an overpayment beyond the tolerance is refused, not captured", async () => {
+    const orderId = await seedOrder();
+    const t = await seedTender(orderId);
+    chain.txs.set(hash(21), {
+      block: 90,
+      logs: [transferLog(USDC, PAY_TO, 25_260_000n)],
+    });
+    await expect(submitUsdcTxHash(t.id, hash(21))).rejects.toMatchObject({
+      reason: "overpaid",
+    });
+    const after = await getPosDriver().getPayment(t.id);
+    expect(after?.status).toBe("pending");
+    expect(after?.crypto_tx_hash).toBeNull();
   });
 
   it("the tip counts toward what is due", async () => {
@@ -281,11 +328,83 @@ describe("L5: USDC capture verifies the on-chain transfer", () => {
     });
   }
 
-  it("an unknown (unmined) tx hash is refused", async () => {
+  it("a tx not mined yet stays pending (not failed); it settles once mined and final", async () => {
     const t = await seedTender(await seedOrder());
-    await expect(submitUsdcTxHash(t.id, hash(404))).rejects.toMatchObject({
-      reason: "not_found",
+    const first = await submitUsdcTxHash(t.id, hash(404));
+    expect(first?.status).toBe("pending");
+    expect(first?.crypto_tx_hash).toBe(hash(404));
+    expect(first?.raw?.usdc_waiting).toBe("not_found");
+
+    chain.txs.set(hash(404), {
+      block: 95,
+      logs: [transferLog(USDC, PAY_TO, 25_000_000n)],
     });
+    expect((await refreshPaymentStatus(t.id))?.status).toBe("captured");
+  });
+
+  it("a block the node cannot read yet stays pending", async () => {
+    const t = await seedTender(await seedOrder());
+    chain.txs.set(hash(405), {
+      block: 90,
+      noBlock: true,
+      logs: [transferLog(USDC, PAY_TO, 25_000_000n)],
+    });
+    const saved = await submitUsdcTxHash(t.id, hash(405));
+    expect(saved?.status).toBe("pending");
+    expect(saved?.raw?.usdc_waiting).toBe("no_block");
+  });
+
+  it("with a `safe` tag, only a tx at or below the safe block is final", async () => {
+    chain.safe = 80;
+    const t = await seedTender(await seedOrder());
+    // 11 confirmations on latest, but above the safe block: still pending.
+    chain.txs.set(hash(406), {
+      block: 90,
+      logs: [transferLog(USDC, PAY_TO, 25_000_000n)],
+    });
+    expect((await submitUsdcTxHash(t.id, hash(406)))?.status).toBe("pending");
+    chain.safe = 90;
+    expect((await refreshPaymentStatus(t.id))?.status).toBe("captured");
+  });
+
+  it("a linked tx that later reverts fails the tender; any other refusal keeps it pending", async () => {
+    const a = await seedTender(await seedOrder());
+    await submitUsdcTxHash(a.id, hash(407)); // not mined yet: linked, pending
+    chain.txs.set(hash(407), {
+      block: 95,
+      status: "0x0",
+      logs: [transferLog(USDC, PAY_TO, 25_000_000n)],
+    });
+    expect((await refreshPaymentStatus(a.id))?.status).toBe("failed");
+
+    const b = await seedTender(await seedOrder());
+    await submitUsdcTxHash(b.id, hash(408));
+    chain.txs.set(hash(408), {
+      block: 95,
+      logs: [transferLog(USDC, ATTACKER, 25_000_000n)],
+    });
+    const after = await refreshPaymentStatus(b.id);
+    expect(after?.status).toBe("pending");
+    expect(after?.raw?.usdc_reject_reason).toBe("wrong_recipient");
+    expect(captureError).toHaveBeenCalled();
+  });
+
+  it("a tender canceled while the chain was being checked is not linked (conditional claim)", async () => {
+    const t = await seedTender(await seedOrder());
+    chain.txs.set(hash(409), {
+      block: 90,
+      logs: [transferLog(USDC, PAY_TO, 25_000_000n)],
+    });
+    chain.onReceipt = async () => {
+      const cur = await getPosDriver().getPayment(t.id);
+      await getPosDriver().upsertPayment({ ...cur!, status: "canceled" });
+    };
+    await expect(submitUsdcTxHash(t.id, hash(409))).rejects.toBeInstanceOf(
+      UsdcTransferRejectedError,
+    );
+    const after = await getPosDriver().getPayment(t.id);
+    expect(after?.status).toBe("canceled");
+    expect(after?.crypto_tx_hash).toBeNull();
   });
 
   it("a malformed hash is refused before any RPC call", async () => {
@@ -318,7 +437,7 @@ describe("L5: USDC capture verifies the on-chain transfer", () => {
     expect((await getPosDriver().getOrder(orderB))?.status).toBe("placed");
   });
 
-  it("too few confirmations stays pending; the watcher captures once confirmed", async () => {
+  it("no `safe` tag: too few confirmations stays pending; captured at 3 on latest", async () => {
     const t = await seedTender(await seedOrder());
     chain.txs.set(hash(6), {
       block: 100,
@@ -399,8 +518,12 @@ async function seedCoinbase(chargeId: string, over: Partial<Payment> = {}) {
     },
     ...over,
   });
+  tenderOfCharge.set(chargeId, t.id);
   return { orderId, t };
 }
+
+/** Charge id → the tender id createTender would write into its metadata. */
+const tenderOfCharge = new Map<string, string>();
 
 function charge(id: string, over: Record<string, unknown> = {}) {
   coinbaseCharges.set(id, {
@@ -409,6 +532,7 @@ function charge(id: string, over: Record<string, unknown> = {}) {
     hosted_url: "x",
     timeline: [{ status: "NEW" }, { status: "COMPLETED" }],
     pricing: { local: { amount: "25.00", currency: "USD" } },
+    metadata: { payment_id: tenderOfCharge.get(id), order_id: "o" },
     ...over,
   });
 }
@@ -495,6 +619,15 @@ describe("L6: the Coinbase webhook is signed, re-fetches the charge and compares
     expect((await getPosDriver().getPayment(t.id))?.status).toBe("pending");
   });
 
+  it("a charge with no payment id in its metadata is never captured", async () => {
+    const { t } = await seedCoinbase("cb-nometa");
+    charge("cb-nometa", { metadata: {} });
+    await coinbaseWebhookPOST(signed(eventBody("cb-nometa")));
+    const after = await getPosDriver().getPayment(t.id);
+    expect(after?.status).toBe("pending");
+    expect(after?.raw?.coinbase_mismatch).toBe("payment_id");
+  });
+
   it("a charge made for another payment is never captured", async () => {
     const { t } = await seedCoinbase("cb-other");
     charge("cb-other", { metadata: { payment_id: "someone-else" } });
@@ -544,12 +677,19 @@ describe("readiness reflects real configuration", () => {
     expect(onlineRailAvailable("crypto_coinbase")).toBe(false);
   });
 
-  it("USDC with an RPC URL but no valid pay-to address is not ready", () => {
+  it("real USDC is never offered online yet, even fully configured (no tx-hash submit route)", () => {
     vi.stubEnv("CRYPTO_PAY_TO_ADDRESS", "");
-    expect(onlineRailAvailable("crypto_onchain_usdc")).toBe(false);
+    expect(onchainSettingsValid()).toBe(false);
     vi.stubEnv("CRYPTO_PAY_TO_ADDRESS", "not-an-address");
-    expect(onlineRailAvailable("crypto_onchain_usdc")).toBe(false);
+    expect(onchainSettingsValid()).toBe(false);
     vi.stubEnv("CRYPTO_PAY_TO_ADDRESS", PAY_TO);
+    expect(onchainSettingsValid()).toBe(true);
+    expect(onlineRailAvailable("crypto_onchain_usdc")).toBe(false);
+  });
+
+  it("unconfigured USDC still simulates in a whole-environment simulation", () => {
+    vi.stubEnv("BASE_RPC_URL", "");
+    vi.stubEnv("STRIPE_SECRET_KEY", "");
     expect(onlineRailAvailable("crypto_onchain_usdc")).toBe(true);
   });
 });

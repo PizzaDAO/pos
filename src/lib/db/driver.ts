@@ -741,6 +741,15 @@ export interface PosDriver {
   upsertPayment(payment: Payment): Promise<Payment>;
 
   /**
+   * Link an onchain USDC tx hash to a tender, CONDITIONALLY (audit P2-11 L5):
+   * only while the tender is still `pending` with no hash. Returns the updated
+   * tender, or null when it no longer qualifies (settled, canceled, or already
+   * linked). A hash already used by another tender throws
+   * `UsdcTxHashReusedError` (`payments_usdc_tx_hash_uq`).
+   */
+  claimUsdcTxHash(paymentId: string, txHash: string): Promise<Payment | null>;
+
+  /**
    * Record an `external`-rail tender ATOMICALLY (one transaction, the order row
    * locked): refuse a voided/abandoned order, report a replay (`exists`), refuse
    * when the order's live tenders no longer match `expect` (`stale`: the caller

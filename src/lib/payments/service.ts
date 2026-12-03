@@ -33,6 +33,7 @@ import {
   verifyCoinbaseTender,
   verifyUsdcTransfer,
   type UsdcRejectReason,
+  type UsdcVerdict,
 } from "./crypto-verify";
 import { finalizeOnlinePayment } from "@/lib/shop/finalize";
 import { deriveTenderId } from "./ids";
@@ -907,8 +908,8 @@ export async function refreshPaymentStatus(
 
 /**
  * A reported USDC transfer cannot pay this tender (wrong token or recipient,
- * underpaid, reverted, unknown, older than the tender...). Maps to HTTP 422;
- * nothing is stored.
+ * under/overpaid, reverted, older than the tender...). Nothing is stored. No
+ * route calls `submitUsdcTxHash` yet, so there is no HTTP mapping.
  */
 export class UsdcTransferRejectedError extends Error {
   readonly code = "usdc_transfer_rejected";
@@ -918,13 +919,25 @@ export class UsdcTransferRejectedError extends Error {
   }
 }
 
+function usdcRaw(verdict: Exclude<UsdcVerdict, { status: "rejected" }>) {
+  return {
+    usdc_paid_units: verdict.paidUnits,
+    usdc_confirmations: verdict.confirmations,
+    ...(verdict.status === "captured" ? { usdc_overpaid: verdict.overpaid } : {}),
+    ...(verdict.status === "pending" && verdict.waiting ? { usdc_waiting: verdict.waiting } : {}),
+  };
+}
+
 /**
  * Record the payer's tx hash on a REAL pending USDC tender, after checking the
  * transfer on chain (audit P2-11 L5). A hash that does not pay this tender is
  * refused and not stored; one already used for another tender trips the unique
- * index (`UsdcTxHashReusedError`). Captures once the transfer has enough
- * confirmations; until then the tender stays pending and the watcher
- * (`refreshPaymentStatus`) re-checks it.
+ * index (`UsdcTxHashReusedError`). The hash is linked CONDITIONALLY (only while
+ * the tender is still pending with no hash, re-checked after the RPC calls).
+ * Captures once the transfer is final; until then (incl. a tx not mined yet)
+ * the tender stays pending and the watcher (`refreshPaymentStatus`) re-checks.
+ *
+ * NOT wired to any route yet (slice 3), so real USDC is not offered online.
  */
 export async function submitUsdcTxHash(
   paymentId: string,
@@ -949,20 +962,16 @@ export async function submitUsdcTxHash(
 
   const verdict = await verifyUsdcTransfer(payment, hash);
   if (verdict.status === "rejected") throw new UsdcTransferRejectedError(verdict.reason);
-  // Claim the hash first (the unique index refuses a reuse), then settle.
-  await driver.upsertPayment({
-    ...payment,
-    crypto_tx_hash: hash,
-    crypto_chain: "base",
-    updated_at: nowIso(),
-  });
-  return applyRailStatus(paymentId, verdict.status, {
-    raw: {
-      usdc_paid_units: verdict.paidUnits,
-      usdc_confirmations: verdict.confirmations,
-      ...(verdict.status === "captured" ? { usdc_overpaid: verdict.overpaid } : {}),
-    },
-  });
+  // Claim the hash on the CURRENT row, only if still pending with no hash (the
+  // tender may have been canceled or linked while the RPC calls ran). The
+  // unique index refuses a hash another tender holds.
+  const claimed = await driver.claimUsdcTxHash(paymentId, hash);
+  if (!claimed) {
+    const now = await driver.getPayment(paymentId);
+    if (now?.crypto_tx_hash?.toLowerCase() === hash) return now;
+    throw new UsdcTransferRejectedError("not_usdc_tender");
+  }
+  return applyRailStatus(paymentId, verdict.status, { raw: usdcRaw(verdict) });
 }
 
 /** Watcher step for a real USDC tender: re-verify its linked transfer. */
@@ -970,23 +979,21 @@ async function settleUsdcTender(payment: Payment): Promise<Payment | null> {
   if (!payment.crypto_tx_hash) return payment; // no transfer reported yet
   const verdict = await verifyUsdcTransfer(payment, payment.crypto_tx_hash);
   if (verdict.status === "rejected") {
-    // Verified when linked, so only a reorg/dropped tx gets here: never capture.
-    captureError(new Error(`USDC transfer no longer verifies: ${verdict.reason}`), {
+    // Only a reverted tx fails the tender. Any other refusal (checked when the
+    // hash was linked, so a tx that was not mined then, or a reorg) is never
+    // captured: the tender stays pending and is alerted for review.
+    captureError(new Error(`USDC transfer does not verify: ${verdict.reason}`), {
       scope: "usdc-verify",
       paymentId: payment.id,
       orderId: payment.order_id,
     });
-    return applyRailStatus(payment.id, "failed", {
-      raw: { usdc_reject_reason: verdict.reason },
-    });
+    return applyRailStatus(
+      payment.id,
+      verdict.reason === "reverted" ? "failed" : payment.status,
+      { raw: { usdc_reject_reason: verdict.reason } },
+    );
   }
-  return applyRailStatus(payment.id, verdict.status, {
-    raw: {
-      usdc_paid_units: verdict.paidUnits,
-      usdc_confirmations: verdict.confirmations,
-      ...(verdict.status === "captured" ? { usdc_overpaid: verdict.overpaid } : {}),
-    },
-  });
+  return applyRailStatus(payment.id, verdict.status, { raw: usdcRaw(verdict) });
 }
 
 /**

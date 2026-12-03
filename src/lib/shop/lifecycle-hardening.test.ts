@@ -336,6 +336,7 @@ describe("2a: closing a pending Coinbase tender cancels the charge at Coinbase",
   });
 
   it("a refused cancel where Coinbase says the payment landed finalizes the order", async () => {
+    let cbTenderId = ""; // read lazily: the charge names its tender (P2-11 L6)
     const f = vi.fn(async (url: string) => {
       if (String(url).endsWith("/cancel")) {
         return new Response(JSON.stringify({ error: { message: "paid" } }), { status: 400 });
@@ -349,6 +350,7 @@ describe("2a: closing a pending Coinbase tender cancels the charge at Coinbase",
             timeline: [{ status: "NEW" }, { status: "COMPLETED" }],
             // Captured only when the charge's price matches the tender (audit P2-11 L6).
             pricing: { local: { amount: "36.00", currency: "USD" } },
+            metadata: { payment_id: cbTenderId },
           },
         }),
         { status: 200 },
@@ -356,13 +358,13 @@ describe("2a: closing a pending Coinbase tender cancels the charge at Coinbase",
     });
     vi.stubGlobal("fetch", f);
     const id = await seedOnline();
-    await seedTender(id, {
+    cbTenderId = (await seedTender(id, {
       rail: "crypto_coinbase",
       status: "pending",
       charge_id: "cb_1",
       connect_account_id: null,
       raw: null,
-    });
+    })).id;
     // refreshPaymentStatus in closeOpenTenders already sees COMPLETED first.
     const summary = await expireOnlineOrders(later(61));
     expect(summary.finalized).toBe(1);

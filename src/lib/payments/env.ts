@@ -183,13 +183,25 @@ export function isOnchainConfigured(): boolean {
 }
 
 /**
- * Onchain USDC can take REAL payments: an RPC URL, a valid pay-to address and a
+ * Onchain USDC settings are complete: an RPC URL, a valid pay-to address and a
  * valid USDC contract (capture checks the Transfer log against both, audit L5).
  */
-export function isOnchainReady(): boolean {
+export function onchainSettingsValid(): boolean {
   const c = getOnchainConfig();
   const addr = /^0x[0-9a-fA-F]{40}$/;
   return !!c && addr.test(c.payToAddress) && addr.test(c.usdcAddress);
+}
+
+/**
+ * Onchain USDC can take REAL payments online. Always false for now, whatever is
+ * configured: nothing calls `submitUsdcTxHash` yet (no route lets the payer
+ * report the tx hash, slice 3), so a real USDC tender could never settle, and
+ * with one shared pay-to address a reported hash is not tied to the payer.
+ * Once per-tender deposit addresses (Privy) or exact-amount matching and the
+ * submit route exist, return `onchainSettingsValid()` here.
+ */
+export function isOnchainReady(): boolean {
+  return false;
 }
 
 /**

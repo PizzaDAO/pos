@@ -301,8 +301,7 @@ describe("3: simulated rails cannot pay an online order in a real environment", 
   });
 
   it("configured crypto is offered", async () => {
-    // Fully configured only (audit P2-11): USDC needs its pay-to address,
-    // Coinbase its webhook secret.
+    // Fully configured only (audit P2-11): Coinbase needs its webhook secret.
     vi.stubEnv("BASE_RPC_URL", "http://rpc.example");
     vi.stubEnv("CRYPTO_PAY_TO_ADDRESS", "0x1111111111111111111111111111111111111111");
     vi.stubEnv("COINBASE_COMMERCE_API_KEY", "cb_key");
@@ -311,7 +310,8 @@ describe("3: simulated rails cannot pay an online order in a real environment", 
       new Request("http://localhost/api/shop/location?slug=tonys-uptown"),
     );
     expect((await res.json()).cryptoReady).toEqual({
-      crypto_onchain_usdc: true,
+      // Real USDC stays hidden until a tx-hash submit route exists (P2-11 review).
+      crypto_onchain_usdc: false,
       crypto_coinbase: true,
     });
   });

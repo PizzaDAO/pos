@@ -6,7 +6,9 @@
  *  - Onchain USDC (L5): the reported tx must be mined and successful, carry a
  *    USDC `Transfer` log (the configured token contract) to the tender's pay-to
  *    address for at least the tender's amount + tip, be mined after the tender
- *    was opened, and have REQUIRED confirmations. A tx hash pays one tender only
+ *    was opened, and be final (at or below the `safe` block, or N confirmations
+ *    when the RPC lacks the tag). An overpayment beyond max(1 cent, 1%) is
+ *    refused. A tx hash pays one tender only
  *    (`payments_usdc_tx_hash_uq`; the mock driver enforces the same rule).
  *  - Coinbase Commerce (L6): the charge is re-fetched from Coinbase (the webhook
  *    payload's status is never trusted), and its fixed price and currency (and
@@ -52,11 +54,11 @@ export function centsToUsdcUnits(cents: number): bigint {
 
 /** Why a reported USDC transfer cannot pay this tender. */
 export type UsdcRejectReason =
-  | "not_found"
   | "reverted"
   | "wrong_token"
   | "wrong_recipient"
   | "underpaid"
+  | "overpaid"
   | "too_old"
   | "not_usd"
   | "not_configured";
@@ -68,8 +70,24 @@ export type UsdcVerdict =
       overpaid: boolean;
       confirmations: number;
     }
-  | { status: "pending"; paidUnits: string; confirmations: number }
+  | {
+      status: "pending";
+      paidUnits: string | null;
+      confirmations: number;
+      /** Why it cannot be judged yet (tx unmined, block not readable). */
+      waiting?: "not_found" | "no_block";
+    }
   | { status: "rejected"; reason: UsdcRejectReason };
+
+/**
+ * Overpayment tolerated, in USDC base units: max(1 cent, 1%). Anything above is
+ * refused, not captured (audit review P1-2): with one shared pay-to address a
+ * large unrelated transfer must not be claimable by a small order.
+ */
+export function usdcOverpayTolerance(due: bigint): bigint {
+  const pct = due / 100n;
+  return pct > 10_000n ? pct : 10_000n;
+}
 
 /** A 32-byte topic holding an address → the lowercased 0x address. */
 function topicAddress(topic: string | undefined): string | null {
@@ -106,7 +124,15 @@ export async function verifyUsdcTransfer(
   }
 
   const receipt = await getMinedReceipt(txHash);
-  if (!receipt) return { status: "rejected", reason: "not_found" };
+  // Not mined yet (or the node has not seen it): still pending, never failed.
+  if (!receipt) {
+    return {
+      status: "pending",
+      paidUnits: null,
+      confirmations: 0,
+      waiting: "not_found",
+    };
+  }
   if (receipt.status !== "success")
     return { status: "rejected", reason: "reverted" };
 
@@ -129,7 +155,19 @@ export async function verifyUsdcTransfer(
   }
   const due = centsToUsdcUnits(payment.amount_cents + payment.tip_cents);
   if (paid < due) return { status: "rejected", reason: "underpaid" };
+  if (paid > due + usdcOverpayTolerance(due)) {
+    return { status: "rejected", reason: "overpaid" };
+  }
 
+  const paidUnits = paid.toString();
+  const confirmations = Math.max(
+    0,
+    receipt.headBlock - receipt.blockNumber + 1,
+  );
+  // The block's time is unreadable for now: judge it later, never fail it.
+  if (receipt.blockTimestamp === null) {
+    return { status: "pending", paidUnits, confirmations, waiting: "no_block" };
+  }
   // An old transfer to the shared pay-to address cannot pay a newer tender.
   const openedSec = Math.floor(Date.parse(payment.created_at) / 1000);
   if (
@@ -139,20 +177,14 @@ export async function verifyUsdcTransfer(
     return { status: "rejected", reason: "too_old" };
   }
 
-  const paidUnits = paid.toString();
-  if (receipt.confirmations < USDC_REQUIRED_CONFIRMATIONS) {
-    return {
-      status: "pending",
-      paidUnits,
-      confirmations: receipt.confirmations,
-    };
-  }
-  return {
-    status: "captured",
-    paidUnits,
-    overpaid: paid > due,
-    confirmations: receipt.confirmations,
-  };
+  // Final once the tx is at or below the chain's `safe` block; an RPC without
+  // the tag falls back to N confirmations on the latest block.
+  const final =
+    receipt.safeBlock !== null
+      ? receipt.blockNumber <= receipt.safeBlock
+      : confirmations >= USDC_REQUIRED_CONFIRMATIONS;
+  if (!final) return { status: "pending", paidUnits, confirmations };
+  return { status: "captured", paidUnits, overpaid: paid > due, confirmations };
 }
 
 /** "12.34" → 1234 (exact, no float rounding); null when not a money string. */
@@ -185,8 +217,9 @@ export function checkCoinbaseCharge(
   ) {
     return { status: "pending", mismatch: "amount" };
   }
-  const metaPaymentId = charge.metadata?.payment_id;
-  if (metaPaymentId !== undefined && metaPaymentId !== payment.id) {
+  // The charge must name THIS tender (createTender writes payment_id into its
+  // metadata); a missing id is not a match.
+  if (charge.metadata?.payment_id !== payment.id) {
     return { status: "pending", mismatch: "payment_id" };
   }
   return { status: mapCoinbaseStatus(charge.timeline?.at(-1)?.status) };

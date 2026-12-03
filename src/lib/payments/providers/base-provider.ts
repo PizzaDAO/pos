@@ -8,7 +8,7 @@
  * this wrapper behind the same surface later without touching the rail.
  */
 import { getOnchainConfig } from "../env";
-import { fetchWithTimeout } from "@/lib/net/timeout";
+import { fetchWithTimeout, UpstreamTimeoutError } from "@/lib/net/timeout";
 
 async function rpc<T>(method: string, params: unknown[]): Promise<T> {
   const config = getOnchainConfig();
@@ -68,14 +68,31 @@ export interface TxLog {
 }
 
 /**
- * A mined transaction receipt with its logs, confirmation count and block time
- * (audit L5: the USDC rail verifies the Transfer log, not just "confirmed").
- * Null when the tx is unknown or not yet mined.
+ * The chain's `safe` block height (unlikely to reorg), or null when the RPC does
+ * not support the tag. A timeout is NOT swallowed (the caller retries later).
+ */
+export async function getSafeBlockNumber(): Promise<number | null> {
+  try {
+    const block = await rpc<{ number: string } | null>("eth_getBlockByNumber", ["safe", false]);
+    return block?.number ? Number.parseInt(block.number, 16) : null;
+  } catch (err) {
+    if (err instanceof UpstreamTimeoutError) throw err;
+    return null;
+  }
+}
+
+/**
+ * A mined transaction receipt with its logs, block, the chain head, the `safe`
+ * height and the block time (audit L5: the USDC rail verifies the Transfer log,
+ * not just "confirmed"). Null when the tx is unknown or not yet mined;
+ * `blockTimestamp` is null when the block could not be read yet.
  */
 export async function getMinedReceipt(txHash: string): Promise<{
   status: "success" | "reverted";
-  confirmations: number;
-  blockTimestamp: number;
+  blockNumber: number;
+  headBlock: number;
+  safeBlock: number | null;
+  blockTimestamp: number | null;
   logs: TxLog[];
 } | null> {
   const receipt = await rpc<{
@@ -84,18 +101,22 @@ export async function getMinedReceipt(txHash: string): Promise<{
     logs?: TxLog[];
   } | null>("eth_getTransactionReceipt", [txHash]);
   if (!receipt || receipt.blockNumber === null) return null;
-  const txBlock = Number.parseInt(receipt.blockNumber, 16);
-  const [head, block] = await Promise.all([
+  const blockNumber = Number.parseInt(receipt.blockNumber, 16);
+  const [headBlock, safeBlock, block] = await Promise.all([
     getBlockNumber(),
+    getSafeBlockNumber(),
     rpc<{ timestamp: string } | null>("eth_getBlockByNumber", [
       receipt.blockNumber,
       false,
     ]),
   ]);
+  const ts = block?.timestamp ? Number.parseInt(block.timestamp, 16) : NaN;
   return {
     status: receipt.status === "0x1" ? "success" : "reverted",
-    confirmations: Math.max(0, head - txBlock + 1),
-    blockTimestamp: block ? Number.parseInt(block.timestamp, 16) : 0,
+    blockNumber,
+    headBlock,
+    safeBlock,
+    blockTimestamp: Number.isFinite(ts) && ts > 0 ? ts : null,
     logs: receipt.logs ?? [],
   };
 }

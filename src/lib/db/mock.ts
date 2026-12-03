@@ -1898,6 +1898,26 @@ export const mockDriver: PosDriver = {
     };
   },
 
+  async claimUsdcTxHash(paymentId: string, txHash: string): Promise<Payment | null> {
+    const p = payments.get(paymentId);
+    if (!p || p.status !== "pending" || p.crypto_tx_hash) return null;
+    const next: Payment = { ...p, crypto_tx_hash: txHash, crypto_chain: "base", updated_at: nowIso() };
+    // Mirror payments_usdc_tx_hash_uq.
+    if (
+      holdsUsdcTxHash(next) &&
+      [...payments.values()].some(
+        (o) =>
+          o.id !== paymentId &&
+          holdsUsdcTxHash(o) &&
+          o.crypto_tx_hash!.toLowerCase() === txHash.toLowerCase(),
+      )
+    ) {
+      throw new UsdcTxHashReusedError();
+    }
+    payments.set(paymentId, next);
+    return next;
+  },
+
   async upsertPayment(payment: Payment): Promise<Payment> {
     const existing = payments.get(payment.id);
     // Mirror payments_one_live_card_or_cb: one live card/Coinbase tender per
