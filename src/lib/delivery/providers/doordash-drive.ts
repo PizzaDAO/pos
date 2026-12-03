@@ -26,6 +26,8 @@ import { checkDeliverable } from "../zones";
 import { DeliveryUnavailableError } from "../errors";
 import { getDoorDashConfig, isDoorDashConfigured } from "../env";
 import { simDeliveryId, simDriver, simTrackingRef } from "../simulate";
+import { fetchWithTimeout, UpstreamTimeoutError } from "@/lib/net/timeout";
+import { captureError } from "@/lib/observability";
 
 const KEY = "doordash_drive" as const;
 
@@ -98,19 +100,27 @@ async function doordashRequest<T>(
   const config = getDoorDashConfig();
   if (!config) throw new Error("DoorDash not configured.");
   const jwt = await doordashJwt(config);
-  const res = await fetch(`${config.baseUrl}${path}`, {
-    method,
-    headers: {
-      Authorization: `Bearer ${jwt}`,
-      "Content-Type": "application/json",
+  // Under a timeout (audit P1-7): quotes and dispatch run inline in checkout
+  // and in the payment webhooks.
+  return fetchWithTimeout(
+    "DoorDash",
+    `${config.baseUrl}${path}`,
+    {
+      method,
+      headers: {
+        Authorization: `Bearer ${jwt}`,
+        "Content-Type": "application/json",
+      },
+      body: body ? JSON.stringify(body) : undefined,
     },
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`DoorDash ${method} ${path} failed: ${res.status} ${text}`);
-  }
-  return (await res.json()) as T;
+    async (res) => {
+      if (!res.ok) {
+        const text = await res.text();
+        throw new Error(`DoorDash ${method} ${path} failed: ${res.status} ${text}`);
+      }
+      return (await res.json()) as T;
+    },
+  );
 }
 
 export const doorDashDriveProvider: DeliveryProvider = {
@@ -188,13 +198,49 @@ export const doorDashDriveProvider: DeliveryProvider = {
       };
     }
     // Accepting a Drive quote dispatches it (external id = the quote id).
-    const delivery = await doordashRequest<{
+    type DriveDelivery = {
       external_delivery_id: string;
       delivery_status: string;
       tracking_url?: string;
       fee?: number;
       currency?: string;
-    }>(`/drive/v2/quotes/${req.quoteId}/accept`, "POST", {});
+    };
+    let delivery: DriveDelivery;
+    try {
+      delivery = await doordashRequest<DriveDelivery>(
+        `/drive/v2/quotes/${req.quoteId}/accept`,
+        "POST",
+        {},
+      );
+    } catch (err) {
+      // The accept timed out (outcome unknown) or a retry's re-accept was
+      // refused because the first one went through: the delivery may exist.
+      // Look it up by its external id (= the quote id) and keep it, so the
+      // record is saved instead of a failed dispatch for a live courier.
+      if (!req.quoteId) throw err;
+      try {
+        delivery = await doordashRequest<DriveDelivery>(
+          `/drive/v2/deliveries/${req.quoteId}`,
+          "GET",
+        );
+      } catch (lookupErr) {
+        captureError(err, {
+          scope: "doordash-accept-unrecovered",
+          orderId: req.orderId,
+          quoteId: req.quoteId,
+          timedOut: err instanceof UpstreamTimeoutError,
+          lookupError:
+            lookupErr instanceof Error ? lookupErr.message : String(lookupErr),
+        });
+        throw err;
+      }
+      captureError(err, {
+        scope: "doordash-accept-recovered",
+        orderId: req.orderId,
+        quoteId: req.quoteId,
+        timedOut: err instanceof UpstreamTimeoutError,
+      });
+    }
     return {
       provider: KEY,
       deliveryId: delivery.external_delivery_id,

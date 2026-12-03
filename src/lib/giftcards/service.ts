@@ -48,7 +48,7 @@ import {
   validLoadAmount,
   validStoreCreditAmount,
 } from "./limits";
-import { isSettled, remainingCents } from "./order-math";
+import { isSettled, remainingCents, storedValueCapCents } from "./order-math";
 import { getStoredValueStore, type IssueStoreCreditOutcome } from "./store";
 import type {
   LedgerEntry,
@@ -481,14 +481,22 @@ export async function redeemStoredValue(
   const prior = await driver.getPayment(req.paymentId);
   if (!prior) {
     if (req.account.status !== "active") throw fail("inactive");
-    const remaining = remainingCents(req.order, await driver.listPaymentsForOrder(req.order.id));
-    const amount = redeemableCents(req.account.balance_cents, remaining, req.amountCents);
+    const payments = await driver.listPaymentsForOrder(req.order.id);
+    const remaining = remainingCents(req.order, payments);
+    // An online order that still owes a tip keeps part of the food for the card
+    // form (which carries the tip), so the tip is never dropped (audit P1-5).
+    const cap = storedValueCapCents(req.order, payments);
+    const amount = redeemableCents(req.account.balance_cents, cap, req.amountCents);
     if (req.amountCents != null && req.amountCents > req.account.balance_cents) throw fail("insufficient");
-    if (req.amountCents != null && req.amountCents > remaining) throw fail("exceeds_due");
+    if (req.amountCents != null && req.amountCents > cap) throw fail("exceeds_due");
     if (amount <= 0) {
-      throw remaining <= 0
-        ? new StoredValueError("nothing_due", "This order has nothing left to pay.")
-        : fail(req.account.balance_cents <= 0 ? "insufficient" : "bad_amount");
+      if (remaining <= 0) {
+        throw new StoredValueError("nothing_due", "This order has nothing left to pay.");
+      }
+      if (cap <= 0) {
+        throw new StoredValueError("tip_due", "Pay the rest of this order, with the tip, by card.");
+      }
+      throw fail(req.account.balance_cents <= 0 ? "insufficient" : "bad_amount");
     }
     req = { ...req, amountCents: amount };
   }

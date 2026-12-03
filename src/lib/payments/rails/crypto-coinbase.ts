@@ -28,6 +28,8 @@ import {
   mapCoinbaseStatus,
 } from "../providers/coinbase-client";
 import { simId, simRaw } from "./simulate";
+import { UpstreamTimeoutError } from "@/lib/net/timeout";
+import { captureError } from "@/lib/observability";
 
 const KEY = "crypto_coinbase" as const;
 const SIM_CONFIRM_MS = 6_000;
@@ -67,14 +69,30 @@ export const cryptoCoinbaseRail: PaymentRail = {
       };
     }
 
-    const charge = await createCoinbaseCharge({
-      name: "Pizza order",
-      description: `Order ${req.metadata?.orderNumber ?? ""}`.trim(),
-      amount: (amount.amount / 100).toFixed(2),
-      currency: amount.currency,
-      metadata: { ...req.metadata, idempotency_key: req.context.idempotencyKey },
-      idempotencyKey: req.context.idempotencyKey,
-    });
+    let charge: Awaited<ReturnType<typeof createCoinbaseCharge>>;
+    try {
+      charge = await createCoinbaseCharge({
+        name: "Pizza order",
+        description: `Order ${req.metadata?.orderNumber ?? ""}`.trim(),
+        amount: (amount.amount / 100).toFixed(2),
+        currency: amount.currency,
+        metadata: { ...req.metadata, idempotency_key: req.context.idempotencyKey },
+        idempotencyKey: req.context.idempotencyKey,
+      });
+    } catch (err) {
+      // Timed out: the charge may exist at Coinbase (a retry under the same
+      // idempotency key returns it). Logged with ids only, never the API key.
+      if (err instanceof UpstreamTimeoutError) {
+        captureError(err, {
+          scope: "coinbase-create-timeout",
+          tenantId: req.context.tenantId,
+          locationId: req.context.locationId,
+          orderId: req.metadata?.order_id,
+          paymentId: req.context.idempotencyKey,
+        });
+      }
+      throw err;
+    }
 
     return {
       rail: KEY,

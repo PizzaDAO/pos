@@ -48,6 +48,7 @@ import {
   cancelOpenTender,
   getOrderBalance,
   takePaymentDetailed,
+  OrderNotPayableError,
 } from "../service";
 import { DEFAULT_TIP_MODE } from "./locations";
 import {
@@ -291,6 +292,10 @@ export async function startCardTender(
       },
     }));
   } catch (err) {
+    // Voided while the intent was being created (audit P1-4 race).
+    if (err instanceof OrderNotPayableError) {
+      throw new TerminalFlowError("order_not_payable", err.message, 409);
+    }
     // Lost the one-live-tender race (two tablets / a double tap): hand back the winner.
     if (err instanceof LiveTenderConflictError) {
       const winner = await liveFor();

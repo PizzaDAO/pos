@@ -14,7 +14,7 @@ import {
   DEMO_LOCATION_DOWNTOWN_ID,
   DEMO_TENANT_ID,
 } from "@/lib/db";
-import { getRealtimeProvider } from "@/lib/realtime";
+import { getRealtimeProvider, type RealtimeStatus } from "@/lib/realtime";
 import type { KitchenBoardResponse } from "./types";
 
 async function fetchBoard(
@@ -38,6 +38,11 @@ export interface UseKitchenBoardResult {
   source: "poll" | "realtime" | null;
   /** Last snapshot time (ISO), for a "live" indicator. */
   lastUpdated: string | null;
+  /**
+   * Feed health: `live` ONLY while the realtime channel is subscribed;
+   * `polling`, `reconnecting`, `offline` otherwise (see RealtimeStatus).
+   */
+  status: RealtimeStatus;
   bump: (orderId: string) => Promise<void>;
   recall: (orderId: string) => Promise<void>;
   /** Force an immediate refresh (e.g. right after a mutation). */
@@ -56,6 +61,7 @@ export function useKitchenBoard(
   const [source, setSource] = useState<"poll" | "realtime" | null>(null);
   const [lastUpdated, setLastUpdated] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [status, setStatus] = useState<RealtimeStatus>("connecting");
 
   const fetcherRef = useRef(() => fetchBoard(tenantId, locationId));
   fetcherRef.current = () => fetchBoard(tenantId, locationId);
@@ -73,7 +79,11 @@ export function useKitchenBoard(
       },
       // The board must keep updating (and chiming) on a minimised or
       // background kitchen screen: slow 15 s poll while hidden, realtime stays live.
-      { intervalMs, hiddenIntervalMs: KDS_HIDDEN_INTERVAL_MS },
+      {
+        intervalMs,
+        hiddenIntervalMs: KDS_HIDDEN_INTERVAL_MS,
+        onStatus: setStatus,
+      },
     );
     return unsubscribe;
   }, [tenantId, locationId, intervalMs]);
@@ -100,5 +110,5 @@ export function useKitchenBoard(
   const bump = useCallback((id: string) => mutate(id, "bump"), [mutate]);
   const recall = useCallback((id: string) => mutate(id, "recall"), [mutate]);
 
-  return { board, loading, source, lastUpdated, bump, recall, refresh };
+  return { board, loading, source, lastUpdated, status, bump, recall, refresh };
 }

@@ -35,6 +35,7 @@ import {
   CashUnderTenderError,
   PaymentConflictError,
   takePaymentDetailed,
+  OrderNotPayableError,
   deriveOnlineTender,
   cancelPendingTender,
   cancelSupersededTenders,
@@ -59,6 +60,8 @@ import {
 } from "@/lib/shop/training-online";
 import { closeOpenCardTender } from "@/lib/payments/terminal/flow";
 import { enforceRateLimit, isMoneyCents, readJsonBody } from "@/lib/security";
+import { UNPAYABLE_ORDER_STATUSES } from "@/lib/giftcards/order-math";
+import { UpstreamTimeoutError } from "@/lib/net/timeout";
 
 export const runtime = "nodejs";
 
@@ -161,6 +164,21 @@ export async function POST(request: Request) {
       "cashier",
     ]);
     if (!auth.ok) return auth.res;
+
+    // A voided / refunded / abandoned order takes no tender of any rail (audit
+    // 2026-11-18 pos P1-4: a second till still showing the payment screen took
+    // cash on an order the first till had voided). Same set the card reader
+    // and the stored-value writers refuse.
+    if (UNPAYABLE_ORDER_STATUSES.includes(order.status)) {
+      return NextResponse.json(
+        {
+          error: "This order can no longer be paid.",
+          code: "order_not_payable",
+          orderStatus: order.status,
+        },
+        { status: 409 },
+      );
+    }
 
     // Card-present tenders are server-driven: the PaymentIntent must be handed to
     // a reader (POST /api/terminal/payments). Creating one here would leave a
@@ -513,6 +531,31 @@ export async function POST(request: Request) {
       err instanceof LiveTenderConflictError
     ) {
       return NextResponse.json({ error: err.message }, { status: 409 });
+    }
+    // Voided / abandoned while the tender was being taken (P1-4 race).
+    if (err instanceof OrderNotPayableError) {
+      const expired =
+        isOnline && (err.status === "abandoned" || err.status === "voided");
+      return NextResponse.json(
+        expired
+          ? {
+              error: "This checkout expired. Please start again.",
+              code: "checkout_abandoned",
+            }
+          : {
+              error: err.message,
+              code: err.code,
+              orderStatus: err.status,
+            },
+        { status: 409 },
+      );
+    }
+    // A crypto provider (Coinbase / Base RPC) did not answer in time (P1-7).
+    if (err instanceof UpstreamTimeoutError) {
+      return NextResponse.json(
+        { error: "That payment method is not answering right now. Try again or use another." },
+        { status: 503 },
+      );
     }
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Payment failed." },

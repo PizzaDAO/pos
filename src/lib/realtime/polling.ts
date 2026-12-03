@@ -18,11 +18,13 @@
  *  - Errors are swallowed per-tick (a transient fetch failure shouldn't kill the
  *    subscription); the previous snapshot simply persists until the next success.
  */
-import type {
-  RealtimeListener,
-  RealtimeProvider,
-  RealtimeSubscribeOptions,
-  Unsubscribe,
+import {
+  OFFLINE_AFTER_FAILURES,
+  type RealtimeListener,
+  type RealtimeProvider,
+  type RealtimeStatus,
+  type RealtimeSubscribeOptions,
+  type Unsubscribe,
 } from "./provider";
 import { startPolling } from "./visibility";
 
@@ -42,6 +44,13 @@ export function createPollingProvider(): RealtimeProvider {
       let active = true;
       let inFlight = false;
       let last: string | null = null;
+      let failures = 0;
+      let status: RealtimeStatus | null = null;
+      const report = (next: RealtimeStatus) => {
+        if (!active || next === status) return;
+        status = next;
+        options?.onStatus?.(next);
+      };
 
       const tick = async () => {
         if (!active || inFlight) return;
@@ -55,9 +64,14 @@ export function createPollingProvider(): RealtimeProvider {
             if (key !== last) handle.reset();
             last = key;
           }
+          failures = 0;
           listener({ data, source: "poll", at: new Date().toISOString() });
+          report("polling");
         } catch {
           // Transient failure — keep the last good snapshot, retry next tick.
+          // Repeated failures are reported, so a screen can say it is offline.
+          failures += 1;
+          if (failures >= OFFLINE_AFTER_FAILURES) report("offline");
         } finally {
           inFlight = false;
         }

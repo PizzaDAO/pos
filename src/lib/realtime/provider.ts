@@ -23,6 +23,25 @@ export interface RealtimeSnapshot<T> {
   at: string;
 }
 
+/**
+ * Health of a subscription, for a status badge (audit 2026-11-18 pos P1-3):
+ *   - `connecting`   — no answer yet (first fetch / websocket handshake).
+ *   - `live`         — a push channel is actually SUBSCRIBED (plus a slow safety poll).
+ *   - `polling`      — fed by the interval poller (no push transport).
+ *   - `reconnecting` — the push channel errored, timed out or closed: polling at
+ *                      the normal interval until it subscribes again.
+ *   - `offline`      — the last fetches failed: the data on screen may be stale.
+ */
+export type RealtimeStatus =
+  | "connecting"
+  | "live"
+  | "polling"
+  | "reconnecting"
+  | "offline";
+
+/** Consecutive failed fetches before a subscription reports `offline`. */
+export const OFFLINE_AFTER_FAILURES = 2;
+
 /** Called with each new snapshot; also called once immediately on subscribe. */
 export type RealtimeListener<T> = (snapshot: RealtimeSnapshot<T>) => void;
 
@@ -46,6 +65,8 @@ export interface RealtimeSubscribeOptions<T = unknown> {
   hiddenIntervalMs?: number;
   /** What counts as "changed" for the back-off (default: the whole payload). */
   changeKey?: (data: T) => string;
+  /** Told whenever the subscription's health changes (see RealtimeStatus). */
+  onStatus?: (status: RealtimeStatus) => void;
 }
 
 /**

@@ -22,6 +22,7 @@ import { quoteDelivery } from "@/lib/delivery/service";
 import { DeliveryUnavailableError } from "@/lib/delivery";
 import { resolveStorefrontLocation } from "@/lib/shop/resolve-location";
 import { enforceRateLimit, isMoneyCents } from "@/lib/security";
+import { DELIVERY_UNAVAILABLE_MESSAGE, UpstreamTimeoutError } from "@/lib/net/timeout";
 
 export const runtime = "nodejs";
 
@@ -131,6 +132,13 @@ export async function POST(request: Request) {
       return NextResponse.json(
         { error: err.message, deliverable: false },
         { status: 422 },
+      );
+    }
+    // The provider did not answer in time (audit P1-7): a clean 503.
+    if (err instanceof UpstreamTimeoutError) {
+      return NextResponse.json(
+        { error: DELIVERY_UNAVAILABLE_MESSAGE, deliverable: false },
+        { status: 503 },
       );
     }
     return NextResponse.json(
