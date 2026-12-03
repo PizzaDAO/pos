@@ -26,6 +26,7 @@ import { checkDeliverable } from "../zones";
 import { DeliveryUnavailableError } from "../errors";
 import { getDoorDashConfig, isDoorDashConfigured } from "../env";
 import { simDeliveryId, simDriver, simTrackingRef } from "../simulate";
+import { fetchWithTimeout } from "@/lib/net/timeout";
 
 const KEY = "doordash_drive" as const;
 
@@ -98,19 +99,27 @@ async function doordashRequest<T>(
   const config = getDoorDashConfig();
   if (!config) throw new Error("DoorDash not configured.");
   const jwt = await doordashJwt(config);
-  const res = await fetch(`${config.baseUrl}${path}`, {
-    method,
-    headers: {
-      Authorization: `Bearer ${jwt}`,
-      "Content-Type": "application/json",
+  // Under a timeout (audit P1-7): quotes and dispatch run inline in checkout
+  // and in the payment webhooks.
+  return fetchWithTimeout(
+    "DoorDash",
+    `${config.baseUrl}${path}`,
+    {
+      method,
+      headers: {
+        Authorization: `Bearer ${jwt}`,
+        "Content-Type": "application/json",
+      },
+      body: body ? JSON.stringify(body) : undefined,
     },
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`DoorDash ${method} ${path} failed: ${res.status} ${text}`);
-  }
-  return (await res.json()) as T;
+    async (res) => {
+      if (!res.ok) {
+        const text = await res.text();
+        throw new Error(`DoorDash ${method} ${path} failed: ${res.status} ${text}`);
+      }
+      return (await res.json()) as T;
+    },
+  );
 }
 
 export const doorDashDriveProvider: DeliveryProvider = {

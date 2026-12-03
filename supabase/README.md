@@ -163,17 +163,22 @@ Realtime** automatically when the public Supabase env is present
 (`getRealtimeProvider()` mirrors the `getPosDriver()` env-guard; with no env it
 stays on the poller, so the build/preview/Vitest suite remain green with zero
 config). The browser client (`@supabase/ssr`) opens a `postgres_changes`
-subscription on the **`orders`** table, scoped by `location_id` (KDS board) or
-`id` (customer tracker), and re-fetches the same server-computed payload on each
-change. This is **client-side and runs as the signed-in user**, so Realtime
-enforces the same RLS SELECT policies as PostgREST — a user only ever receives
-rows for tenants/locations they're a member of.
+subscription on the **`orders`** table, scoped by `location_id` (KDS board),
+and re-fetches the same server-computed payload on each change. This is
+**client-side and runs as the signed-in user**, so Realtime enforces the same
+RLS SELECT policies as PostgREST — a user only ever receives rows for
+tenants/locations they're a member of. The KDS keeps a 20 s safety poll while
+subscribed, falls back to its 4 s poll when the channel errors, times out or
+closes, and shows "Live" only while the channel is subscribed. The customer
+tracker is always **polled** (`/api/shop/track`): guests have no JWT, so RLS
+would hide their order from Realtime.
 
 For Postgres changes to actually be streamed, the `orders` table must be added
 to the **`supabase_realtime`** publication, and (so UPDATE/DELETE events carry
 the full old row that the `location_id`/`id` server-side filter matches on) set
-**`REPLICA IDENTITY FULL`**. Run this ONCE on the live DB (idempotent guards
-included):
+**`REPLICA IDENTITY FULL`**. Migration
+`migrations/20261203000000_orders_realtime.sql` does both, idempotently (it is
+applied with every other migration). For reference, it is equivalent to:
 
 ```sql
 -- 1. Stream the full row on UPDATE/DELETE so Realtime's row filter

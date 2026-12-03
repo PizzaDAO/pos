@@ -26,6 +26,7 @@ import { DEMO_LOCATION_DOWNTOWN_ID, DEMO_TENANT_ID } from "@/lib/db";
 import { useKitchenBoard } from "@/lib/kds/use-kitchen-board";
 import { isHandoffStatus as isHandoff, noPrepBumpCount } from "@/lib/kds/status";
 import type { StationFilter } from "@/lib/kds/types";
+import type { RealtimeStatus } from "@/lib/realtime";
 import { Skeleton } from "@/components/ui/skeleton";
 import { EmptyState } from "@/components/ui/empty-state";
 import { StationFilterBar } from "./station-filter";
@@ -36,6 +37,18 @@ import { TicketCard } from "./ticket-card";
 const GRID =
   "grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 min-[1800px]:grid-cols-6";
 
+
+/**
+ * Feed badge. "Live" only while the realtime channel is SUBSCRIBED; a board on
+ * the poller says so, and a dead feed is never shown as live (audit P1-3).
+ */
+const FEED_STATUS: Record<RealtimeStatus, { label: string; dot: string }> = {
+  live: { label: "Live", dot: "bg-emerald-500" },
+  polling: { label: "Polling", dot: "bg-sky-500" },
+  connecting: { label: "Connecting", dot: "bg-amber-500" },
+  reconnecting: { label: "Reconnecting", dot: "bg-amber-500" },
+  offline: { label: "Offline", dot: "bg-red-600" },
+};
 
 const STATION_VALUES: StationFilter[] = [
   "all",
@@ -60,7 +73,7 @@ export function KitchenBoard({
   initialTenantId?: string;
   initialLocationId?: string;
 } = {}) {
-  const { board, loading, source, lastUpdated, bump, recall } = useKitchenBoard(
+  const { board, loading, status, lastUpdated, bump, recall } = useKitchenBoard(
     initialTenantId,
     initialLocationId,
   );
@@ -236,12 +249,16 @@ export function KitchenBoard({
             </h1>
             <p className="text-sm text-foreground/80">
               {locationName} ·{" "}
-              <span className="inline-flex items-center gap-1 font-medium">
+              <span
+                data-testid="feed-status"
+                data-status={status}
+                className="inline-flex items-center gap-1 font-medium"
+              >
                 <span
                   aria-hidden="true"
-                  className={`inline-block h-2 w-2 rounded-full ${source ? "bg-emerald-500" : "bg-amber-500"}`}
+                  className={`inline-block h-2 w-2 rounded-full ${FEED_STATUS[status].dot}`}
                 />
-                {source ? "Live" : "Connecting"}
+                {FEED_STATUS[status].label}
               </span>
               {" · "}
               <span data-testid="ticket-count" className="font-semibold">

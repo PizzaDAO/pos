@@ -2,9 +2,10 @@
  * Customer order-tracking hook (Phase 4).
  *
  * Subscribes to an order's status + delivery state through the REALTIME seam
- * (`getRealtimeProvider()`), which polls `/api/shop/track` on an interval today
- * and becomes Supabase Realtime later — with no change to this hook or the
- * tracking page. Same provider pattern the KDS board uses.
+ * (`getRealtimeProvider()`). `track:` topics are always POLLED against
+ * `/api/shop/track` (with back-off), whichever provider is active: a guest has
+ * no JWT, so Supabase Realtime (RLS on `orders`) would never deliver an update,
+ * and delivery progress lives in `deliveries` anyway (audit 2026-11-18 pos P1-2).
  */
 "use client";
 

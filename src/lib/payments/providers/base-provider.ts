@@ -8,16 +8,22 @@
  * this wrapper behind the same surface later without touching the rail.
  */
 import { getOnchainConfig } from "../env";
+import { fetchWithTimeout } from "@/lib/net/timeout";
 
 async function rpc<T>(method: string, params: unknown[]): Promise<T> {
   const config = getOnchainConfig();
   if (!config) throw new Error("Onchain (Base) RPC is not configured.");
-  const res = await fetch(config.rpcUrl, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
-  });
-  const json = (await res.json()) as { result?: T; error?: { message: string } };
+  // Under a timeout (audit P1-7): runs inline in /api/payments and the sweeper.
+  const json = await fetchWithTimeout(
+    "Base RPC",
+    config.rpcUrl,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+    },
+    async (res) => (await res.json()) as { result?: T; error?: { message: string } },
+  );
   if (json.error) throw new Error(`Base RPC error: ${json.error.message}`);
   return json.result as T;
 }

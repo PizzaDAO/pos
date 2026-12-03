@@ -22,6 +22,7 @@ import {
   refundPayment,
   takePayment,
   getOrderBalance,
+  deriveOnlineTender,
 } from "@/lib/payments/service";
 import { cancelOnlineCheckout } from "@/lib/shop/lifecycle";
 import { buildSalesReport } from "@/lib/reports";
@@ -72,7 +73,7 @@ function line(cents: number): OrderItem {
 /** A normal, TAXED food order (8.25%). */
 async function foodOrder(
   subtotal: number,
-  opts: { online?: boolean } = {},
+  opts: { online?: boolean; tipCents?: number } = {},
 ): Promise<Order> {
   const items = [line(subtotal)];
   const input: CreateOrderInput = {
@@ -83,7 +84,12 @@ async function foodOrder(
     currency: "USD",
     items,
     discount_cents: 0,
-    totals: computeOrderTotals({ items, discountCents: 0, taxRateBps: 825 }),
+    totals: computeOrderTotals({
+      items,
+      discountCents: 0,
+      taxRateBps: 825,
+      tipCents: opts.tipCents,
+    }),
     notes: null,
     status: opts.online ? "awaiting_payment" : "placed",
     ...(opts.online
@@ -541,6 +547,68 @@ describe("online", () => {
     const food = await foodOrder(2000, { online: true });
     await redeem(food, code);
     expect((await getPosDriver().getOrder(food.id))!.status).toBe("paid");
+  });
+
+  // Audit 2026-11-18 pos P1-5: a card covering the FOOD of an online order
+  // with a tip marked it paid and dropped the tip. The order is paid only when
+  // food + tip are covered: the card leaves a little of the food for the card
+  // form, whose tender carries the tip.
+  it("a card covering the food of an online order with a tip never drops the tip", async () => {
+    const { code, accountId } = await soldCard(10_000);
+    const food = await foodOrder(1899, { online: true, tipCents: 400 });
+    const due = food.totals.total_cents - 400;
+    const { payment } = await redeem(food, code);
+    expect(payment.tip_cents).toBe(0);
+    expect(payment.amount_cents).toBe(due - 1);
+    expect((await getPosDriver().getOrder(food.id))!.status).toBe("awaiting_payment");
+    expect((await account(accountId)).balance_cents).toBe(10_000 - (due - 1));
+
+    // The card form charges what is left of the food PLUS the whole tip.
+    const owed = await deriveOnlineTender((await getPosDriver().getOrder(food.id))!);
+    expect(owed).toEqual({ amountCents: 1, tipCents: 400 });
+    await takePayment({
+      paymentId: randomUUID(),
+      orderId: food.id,
+      tenantId: TENANT,
+      locationId: LOCATION,
+      rail: "cash",
+      amountCents: owed.amountCents,
+      tipCents: owed.tipCents,
+      currency: "USD",
+      cashTenderedCents: owed.amountCents + owed.tipCents,
+    });
+    const paid = (await getPosDriver().getOrder(food.id))!;
+    expect(paid.status).toBe("paid");
+    const tenders = await getPosDriver().listPaymentsForOrder(food.id);
+    expect(tenders.reduce((n, p) => n + p.tip_cents, 0)).toBe(400);
+    expect(tenders.reduce((n, p) => n + p.amount_cents + p.tip_cents, 0)).toBe(
+      food.totals.total_cents,
+    );
+  });
+
+  it("a small tip leaves enough for the card minimum", async () => {
+    const { code } = await soldCard(10_000);
+    const food = await foodOrder(1899, { online: true, tipCents: 20 });
+    const due = food.totals.total_cents - 20;
+    const { payment } = await redeem(food, code);
+    expect(payment.amount_cents).toBe(due - 30); // 30 + 20 tip = a 50c charge
+    expect((await getPosDriver().getOrder(food.id))!.status).toBe("awaiting_payment");
+  });
+
+  it("a card smaller than the food is applied in full, the tip rides on the rest", async () => {
+    const { code } = await soldCard(1000);
+    const food = await foodOrder(1899, { online: true, tipCents: 400 });
+    const { payment } = await redeem(food, code);
+    expect(payment.amount_cents).toBe(1000);
+    const owed = await deriveOnlineTender((await getPosDriver().getOrder(food.id))!);
+    expect(owed.tipCents).toBe(400);
+  });
+
+  it("an in-store order is unchanged: the card may cover all of it", async () => {
+    const { code } = await soldCard(10_000);
+    const food = await foodOrder(2000);
+    await redeem(food, code);
+    expect(await getOrderBalance((await getPosDriver().getOrder(food.id))!)).toBe(0);
   });
 });
 

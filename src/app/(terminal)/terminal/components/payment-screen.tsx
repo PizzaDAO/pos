@@ -37,6 +37,7 @@ import { Dialog } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 import { formatMoney } from "@/lib/pricing";
 import { isFullyRefunded } from "@/lib/payments/refund-state";
+import { UNPAYABLE_ORDER_STATUSES } from "@/lib/giftcards/order-math";
 import { planCashTender } from "@/lib/payments/cash-tender";
 import { quickCashNotes } from "@/lib/till/quick-cash";
 import { PAYMENT_RAIL_KEYS } from "@/lib/payments/registry";
@@ -111,9 +112,14 @@ export function PaymentScreen({
   // Fully refunded: the order is closed out, so never re-offer "Charge".
   const refunded = isFullyRefunded(checkout.order, checkout.payments);
   const voided = checkout.order?.status === "voided";
-  const paid = balance === 0 && checkout.payments.length > 0 && !refunded && !voided;
-  const finished = paid || refunded || voided;
-  const closedOut = refunded || voided;
+  // Voided / refunded / abandoned: no tender of any rail is offered (the server
+  // refuses them too, 409 order_not_payable — audit P1-4).
+  const unpayable =
+    !!checkout.order && UNPAYABLE_ORDER_STATUSES.includes(checkout.order.status);
+  const paid =
+    balance === 0 && checkout.payments.length > 0 && !refunded && !unpayable;
+  const finished = paid || refunded || unpayable;
+  const closedOut = refunded || unpayable;
   // Money still held on a tender (refundable); a paid order is adjusted by refund.
   const holdsMoney = checkout.payments.some(
     (p) =>
@@ -196,7 +202,7 @@ export function PaymentScreen({
     checkout.loading || card.busy || balance <= 0 || cardLive;
 
   async function handleTake(quickTenderedCents?: number) {
-    if (balance <= 0) return;
+    if (balance <= 0 || unpayable) return;
     let input: Parameters<typeof checkout.takeTender>[0];
     if (rail === "cash") {
       const plan =
@@ -252,8 +258,10 @@ export function PaymentScreen({
             <h2 id="payment-screen-title" className="text-lg font-bold">
               {voided
                 ? "Order voided"
-                : refunded
+                : refunded || checkout.order?.status === "refunded"
                 ? "Order refunded"
+                : unpayable
+                ? "Order closed"
                 : paid
                   ? "Payment complete"
                   : "Take payment"}
@@ -261,8 +269,10 @@ export function PaymentScreen({
             <p className="text-sm text-muted-foreground">
               {voided
                 ? "This order was voided."
-                : refunded
+                : refunded || checkout.order?.status === "refunded"
                 ? "All tenders on this order were refunded."
+                : unpayable
+                ? "This order can no longer be paid."
                 : paid
                   ? "Order paid in full."
                   : `Balance due ${formatMoney(balance, currency)}`}

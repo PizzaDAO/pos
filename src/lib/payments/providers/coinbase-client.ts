@@ -7,6 +7,7 @@
  */
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { getCoinbaseConfig } from "../env";
+import { fetchWithTimeout } from "@/lib/net/timeout";
 
 const COINBASE_API = "https://api.commerce.coinbase.com";
 
@@ -15,6 +16,13 @@ export interface CoinbaseCharge {
   code: string;
   hosted_url: string;
   timeline: { status: string }[];
+}
+
+type ChargeAnswer = { data?: CoinbaseCharge; error?: { message: string } };
+
+/** Read a charge answer (inside the call's timeout, audit P1-7). */
+async function readCharge(res: Response): Promise<{ res: Response; json: ChargeAnswer }> {
+  return { res, json: (await res.json()) as ChargeAnswer };
 }
 
 /** Create a Coinbase Commerce charge. Throws if not configured. */
@@ -29,7 +37,7 @@ export async function createCoinbaseCharge(params: {
   const config = getCoinbaseConfig();
   if (!config) throw new Error("Coinbase Commerce is not configured.");
 
-  const res = await fetch(`${COINBASE_API}/charges`, {
+  const { res, json } = await fetchWithTimeout("Coinbase Commerce", `${COINBASE_API}/charges`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -44,8 +52,7 @@ export async function createCoinbaseCharge(params: {
       local_price: { amount: params.amount, currency: params.currency },
       metadata: params.metadata,
     }),
-  });
-  const json = (await res.json()) as { data?: CoinbaseCharge; error?: { message: string } };
+  }, readCharge);
   if (!res.ok || !json.data) {
     throw new Error(json.error?.message ?? `Coinbase charge failed (HTTP ${res.status})`);
   }
@@ -56,10 +63,12 @@ export async function createCoinbaseCharge(params: {
 export async function getCoinbaseCharge(id: string): Promise<CoinbaseCharge> {
   const config = getCoinbaseConfig();
   if (!config) throw new Error("Coinbase Commerce is not configured.");
-  const res = await fetch(`${COINBASE_API}/charges/${id}`, {
-    headers: { "X-CC-Api-Key": config.apiKey, "X-CC-Version": "2018-03-22" },
-  });
-  const json = (await res.json()) as { data?: CoinbaseCharge; error?: { message: string } };
+  const { res, json } = await fetchWithTimeout(
+    "Coinbase Commerce",
+    `${COINBASE_API}/charges/${id}`,
+    { headers: { "X-CC-Api-Key": config.apiKey, "X-CC-Version": "2018-03-22" } },
+    readCharge,
+  );
   if (!res.ok || !json.data) {
     throw new Error(json.error?.message ?? `Coinbase fetch failed (HTTP ${res.status})`);
   }
@@ -73,18 +82,24 @@ export async function getCoinbaseCharge(id: string): Promise<CoinbaseCharge> {
 export async function cancelCoinbaseCharge(id: string): Promise<void> {
   const config = getCoinbaseConfig();
   if (!config) throw new Error("Coinbase Commerce is not configured.");
-  const res = await fetch(`${COINBASE_API}/charges/${id}/cancel`, {
-    method: "POST",
-    headers: { "X-CC-Api-Key": config.apiKey, "X-CC-Version": "2018-03-22" },
-  });
-  if (!res.ok) {
-    const json = (await res.json().catch(() => ({}))) as {
-      error?: { message?: string };
-    };
-    throw new Error(
-      json.error?.message ?? `Coinbase cancel failed (HTTP ${res.status})`,
-    );
-  }
+  await fetchWithTimeout(
+    "Coinbase Commerce",
+    `${COINBASE_API}/charges/${id}/cancel`,
+    {
+      method: "POST",
+      headers: { "X-CC-Api-Key": config.apiKey, "X-CC-Version": "2018-03-22" },
+    },
+    async (res) => {
+      if (!res.ok) {
+        const json = (await res.json().catch(() => ({}))) as {
+          error?: { message?: string };
+        };
+        throw new Error(
+          json.error?.message ?? `Coinbase cancel failed (HTTP ${res.status})`,
+        );
+      }
+    },
+  );
 }
 
 /**

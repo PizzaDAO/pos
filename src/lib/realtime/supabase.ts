@@ -9,24 +9,29 @@
  * `getPosDriver()` env-guard): Supabase Realtime when the public Supabase env is
  * present, polling otherwise.
  *
- * How a subscription works:
- *   1. INITIAL LOAD — call the SAME `fetcher` the poller uses and push the first
- *      snapshot immediately (so the UI fills in exactly as it does today, with no
- *      wait for the first websocket event).
- *   2. LIVE UPDATES — open a Supabase Realtime channel listening to Postgres
- *      changes (`postgres_changes`, `event: "*"`) on the `orders` table, SCOPED by
- *      a server-side `filter` to the topic's location (KDS) or order id
- *      (tracking). On each INSERT/UPDATE/DELETE we re-run `fetcher()` and push a
- *      fresh snapshot. Re-fetching (rather than patching the row delta) keeps the
- *      server-computed shape — KDS tickets carry server-side elapsed time / age
- *      coloring, tracking pulls live delivery state — identical to the poll path,
- *      so there is a single source of truth for the payload.
- *   3. RECONNECT — Realtime resubscribes automatically after a dropped socket;
- *      on each (re)subscribe transition we re-fetch so a snapshot missed while
- *      offline is reconciled. A short debounce coalesces bursts of row events
- *      (e.g. an order + its line items changing together) into one fetch.
- *   4. CLEANUP — the returned unsubscribe removes the channel; it is idempotent
- *      and also cancels any pending debounced fetch and ignores late results.
+ * Only the KDS (`kds:<tenant>:<location>`) uses the websocket. Customer
+ * tracking (`track:<order>`) is ALWAYS polled against the token-scoped
+ * `/api/shop/track`: a guest has no JWT, so RLS on `orders` hides the row from
+ * Realtime and the tracker would never update (audit 2026-11-18 pos P1-2).
+ * Widening RLS for anonymous Realtime would expose other orders, so it is not.
+ *
+ * How a KDS subscription works:
+ *   1. INITIAL LOAD + FALLBACK POLL — the SAME `fetcher` the poller uses runs at
+ *      once and then at the normal interval until the channel is SUBSCRIBED.
+ *   2. LIVE UPDATES — a Supabase Realtime channel listens to Postgres changes
+ *      (`postgres_changes`, `event: "*"`) on `orders`, filtered to the location.
+ *      Each change re-runs `fetcher()` (debounced) and pushes a fresh snapshot,
+ *      so the payload is the server-computed one either way. While SUBSCRIBED a
+ *      slow SAFETY POLL keeps running, so a channel that silently stops
+ *      delivering (publication missing, quota, a socket that never recovers)
+ *      still refreshes the board.
+ *   3. DEAD CHANNEL — CHANNEL_ERROR / TIMED_OUT / CLOSED switch back to the
+ *      normal poll interval and report `reconnecting`; a CLOSED channel is
+ *      re-created with back-off. The next SUBSCRIBED re-fetches (reconciles
+ *      anything missed) and returns to the safety poll. `onStatus` reports
+ *      `live` only while the channel is actually SUBSCRIBED (audit P1-3).
+ *   4. CLEANUP — the returned unsubscribe stops the poll, removes the channel,
+ *      cancels pending work and ignores late results. Idempotent.
  *
  * RLS / tenant scoping: the channel uses the browser Supabase client from the
  * auth work (`@supabase/ssr`), so the websocket authenticates as the signed-in
@@ -35,38 +40,42 @@
  * they're a member of — the `filter` below narrows further but is NOT the
  * security boundary (RLS is). The `orders` table must be in the
  * `supabase_realtime` publication with `REPLICA IDENTITY FULL` for UPDATE/DELETE
- * filters to match on old rows — see `supabase/README.md`.
+ * filters to match on old rows — migration 20261203000000_orders_realtime.sql.
  */
 import { getBrowserSupabase } from "@/lib/auth/supabase-browser";
 import { createPollingProvider } from "./polling";
-import { isPageHidden } from "./visibility";
-import type {
-  RealtimeListener,
-  RealtimeProvider,
-  RealtimeSubscribeOptions,
-  Unsubscribe,
+import { isPageHidden, startPolling, type PollHandle } from "./visibility";
+import {
+  OFFLINE_AFTER_FAILURES,
+  type RealtimeListener,
+  type RealtimeProvider,
+  type RealtimeStatus,
+  type RealtimeSubscribeOptions,
+  type Unsubscribe,
 } from "./provider";
 
 /** Coalesce a burst of row events into a single re-fetch. */
 const REFETCH_DEBOUNCE_MS = 150;
+/** Fallback poll interval while the channel is not subscribed (default). */
+const DEFAULT_INTERVAL_MS = 4000;
+/** Safety poll while the channel is SUBSCRIBED (catches a silent channel). */
+export const SAFETY_POLL_MS = 20_000;
+/** Back-off before re-creating a CLOSED channel: doubles up to the max. */
+const RESUBSCRIBE_MIN_MS = 2_000;
+const RESUBSCRIBE_MAX_MS = 30_000;
 
 /**
- * What to subscribe to, derived from the opaque `topic` the hooks pass:
- *   - `kds:<tenantId>:<locationId>` → all of a location's orders.
- *   - `track:<orderId>`            → a single order.
- * Returns `null` for an unrecognised topic, so the caller transparently falls
- * back to polling for that subscription (forward-compatible with new topics).
+ * The Realtime `orders` filter for a topic. Only the KDS topic
+ * `kds:<tenantId>:<locationId>` maps to a channel; every other topic —
+ * including `track:<orderId>` (guests cannot pass RLS, see the header) — returns
+ * `null` and is served by the interval poller.
  */
-function parseOrdersFilter(topic: string): string | null {
+export function parseOrdersFilter(topic: string): string | null {
   const kds = /^kds:([^:]+):([^:]+)$/.exec(topic);
   if (kds) {
     // location_id uniquely identifies the board feed; tenant scope is enforced
     // by RLS (a location belongs to exactly one tenant).
     return `location_id=eq.${kds[2]}`;
-  }
-  const track = /^track:(.+)$/.exec(topic);
-  if (track) {
-    return `id=eq.${track[1]}`;
   }
   return null;
 }
@@ -76,9 +85,8 @@ function parseOrdersFilter(topic: string): string | null {
  * `getRealtimeProvider()` only when the Supabase env is present.
  */
 export function createSupabaseRealtimeProvider(): RealtimeProvider {
-  // Fall back to polling for any subscription Supabase can't serve (no browser
-  // client — e.g. SSR/initial RSC render — or an unrecognised topic), so behavior
-  // degrades gracefully instead of going dark.
+  // Polling serves every subscription Supabase can't (no browser client — e.g.
+  // SSR — or a topic without a channel, like customer tracking).
   const polling = createPollingProvider();
 
   return {
@@ -90,43 +98,67 @@ export function createSupabaseRealtimeProvider(): RealtimeProvider {
       listener: RealtimeListener<T>,
       options?: RealtimeSubscribeOptions<T>,
     ): Unsubscribe {
-      const client = getBrowserSupabase();
       const filter = parseOrdersFilter(topic);
-
-      // No browser client (server render) or a topic we don't map to a table →
-      // use the interval poller, preserving the live-update guarantee everywhere.
+      const client = filter ? getBrowserSupabase() : null;
       if (!client || !filter) {
         return polling.subscribe(topic, fetcher, listener, options);
       }
 
+      const intervalMs = options?.intervalMs ?? DEFAULT_INTERVAL_MS;
+      const hiddenMs = options?.hiddenIntervalMs;
       let active = true;
+      let subscribed = false;
+      let everSubscribed = false;
+      let failures = 0;
+      let status: RealtimeStatus | null = null;
       let inFlight = false;
       let queued = false;
       let debounceHandle: ReturnType<typeof setTimeout> | null = null;
+      let resubscribeHandle: ReturnType<typeof setTimeout> | null = null;
+      let resubscribeDelay = RESUBSCRIBE_MIN_MS;
+      let poll: PollHandle | null = null;
 
-      const push = (data: T) => {
+      const report = () => {
         if (!active) return;
-        listener({ data, source: "realtime", at: new Date().toISOString() });
+        const next: RealtimeStatus =
+          failures >= OFFLINE_AFTER_FAILURES
+            ? "offline"
+            : subscribed
+              ? "live"
+              : everSubscribed
+                ? "reconnecting"
+                : "connecting";
+        if (next === status) return;
+        status = next;
+        options?.onStatus?.(next);
       };
 
-      // Re-fetch the full payload and push a snapshot. De-dupes concurrent runs:
-      // if a fetch is already running when another change arrives, we re-run once
-      // it finishes (so we never miss the final state, never pile up requests).
-      const runFetch = async () => {
+      // Re-fetch the full payload and push a snapshot. A change that arrives
+      // while a fetch runs re-runs it once afterwards (never misses the final
+      // state); a poll tick during a fetch is simply skipped.
+      const runFetch = async (fromPoll = false) => {
         if (!active) return;
         if (inFlight) {
-          queued = true;
+          if (!fromPoll) queued = true;
           return;
         }
         inFlight = true;
         try {
           const data = await fetcher();
-          push(data);
+          if (!active) return;
+          failures = 0;
+          listener({
+            data,
+            source: subscribed ? "realtime" : "poll",
+            at: new Date().toISOString(),
+          });
         } catch {
-          // Transient failure — keep the last good snapshot; the next change (or
-          // reconnect re-fetch) recovers, exactly like the poller swallows ticks.
+          // Transient failure — keep the last good snapshot; the next poll,
+          // change or resubscribe recovers.
+          failures += 1;
         } finally {
           inFlight = false;
+          report();
           if (active && queued) {
             queued = false;
             void runFetch();
@@ -134,12 +166,19 @@ export function createSupabaseRealtimeProvider(): RealtimeProvider {
         }
       };
 
+      // (Re)start the poll at `ms`. startPolling ticks at once, so each switch
+      // also reconciles the board (e.g. right after SUBSCRIBED).
+      const pollEvery = (ms: number, hidden?: number) => {
+        poll?.stop();
+        poll = startPolling(() => runFetch(true), ms, { hiddenMs: hidden });
+      };
+
       // While the tab is hidden, changes only mark the board stale; it refetches
       // once when the tab is visible again (not on every write).
       let stale = false;
       const scheduleFetch = () => {
         if (!active) return;
-        if (isPageHidden() && !options?.hiddenIntervalMs) {
+        if (isPageHidden() && !hiddenMs) {
           stale = true;
           return;
         }
@@ -159,14 +198,16 @@ export function createSupabaseRealtimeProvider(): RealtimeProvider {
         document.addEventListener("visibilitychange", onVisibility);
       }
 
-      // 1. Initial load via the same fetcher the poller uses (no debounce — fill
-      //    the UI immediately).
-      void runFetch();
+      // 1. Initial load + fallback poll until the channel is subscribed.
+      pollEvery(intervalMs, hiddenMs);
+      report();
 
       // 2. Live updates: Postgres changes on `orders`, scoped to this topic.
-      const channel = client
-        .channel(`realtime:${topic}`)
-        .on(
+      type Channel = ReturnType<typeof client.channel>;
+      let channel: Channel | null = null;
+
+      const openChannel = () => {
+        const ch: Channel = client.channel(`realtime:${topic}`).on(
           // postgres_changes payload typing varies across supabase-js minors;
           // the handler only needs the event to trigger a re-fetch.
           "postgres_changes" as never,
@@ -177,22 +218,64 @@ export function createSupabaseRealtimeProvider(): RealtimeProvider {
             filter,
           } as never,
           () => {
-            scheduleFetch();
+            if (ch === channel) scheduleFetch();
           },
-        )
-        .subscribe((status) => {
-          // 3. Reconnect/resubscribe: after the socket recovers, Realtime fires
-          //    SUBSCRIBED again — re-fetch to reconcile anything missed offline.
-          if (status === "SUBSCRIBED") {
-            scheduleFetch();
+        );
+        channel = ch;
+        ch.subscribe((state: string) => {
+          // Events of a channel we already replaced or tore down are ignored.
+          if (!active || ch !== channel) return;
+          if (state === "SUBSCRIBED") {
+            subscribed = true;
+            everSubscribed = true;
+            resubscribeDelay = RESUBSCRIBE_MIN_MS;
+            // Reconcile anything missed, then only a slow safety poll.
+            pollEvery(
+              SAFETY_POLL_MS,
+              hiddenMs ? Math.max(hiddenMs, SAFETY_POLL_MS) : undefined,
+            );
+            report();
+            return;
+          }
+          if (
+            state === "CHANNEL_ERROR" ||
+            state === "TIMED_OUT" ||
+            state === "CLOSED"
+          ) {
+            // 3. Dead channel: back to the normal poll until it subscribes again.
+            const wasSubscribed = subscribed;
+            subscribed = false;
+            everSubscribed = true;
+            if (wasSubscribed) pollEvery(intervalMs, hiddenMs);
+            report();
+            // supabase-js rejoins an errored / timed-out channel itself; a
+            // CLOSED one is final, so make a new one (with back-off).
+            if (state === "CLOSED" && !resubscribeHandle) {
+              const delay = resubscribeDelay;
+              resubscribeDelay = Math.min(
+                resubscribeDelay * 2,
+                RESUBSCRIBE_MAX_MS,
+              );
+              resubscribeHandle = setTimeout(() => {
+                resubscribeHandle = null;
+                if (!active) return;
+                const old = channel;
+                channel = null;
+                if (old) void client.removeChannel(old);
+                openChannel();
+              }, delay);
+            }
           }
         });
+      };
+      openChannel();
 
-      // 4. Cleanup — idempotent: cancel pending work, drop the channel, ignore
-      //    any late fetch result.
+      // 4. Cleanup — idempotent: stop polling, cancel pending work, drop the
+      //    channel, ignore any late fetch result.
       return () => {
         if (!active) return;
         active = false;
+        poll?.stop();
         if (typeof document !== "undefined") {
           document.removeEventListener("visibilitychange", onVisibility);
         }
@@ -200,7 +283,13 @@ export function createSupabaseRealtimeProvider(): RealtimeProvider {
           clearTimeout(debounceHandle);
           debounceHandle = null;
         }
-        void client.removeChannel(channel);
+        if (resubscribeHandle) {
+          clearTimeout(resubscribeHandle);
+          resubscribeHandle = null;
+        }
+        const old = channel;
+        channel = null;
+        if (old) void client.removeChannel(old);
       };
     },
   };
