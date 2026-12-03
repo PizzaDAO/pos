@@ -18,7 +18,7 @@
 --   * public.rate_limits_prune(): deletes rows whose window ended over 10
 --     minutes ago (bounded batch). Callable by hand or from a cron.
 --
--- service_role only: RLS is on with no policies, the table and both functions
+-- service_role only: RLS is on and forced with no policies, the table and both functions
 -- are revoked from public/anon/authenticated, and execute is granted to
 -- service_role. Both functions are SECURITY DEFINER with a pinned search_path.
 --
@@ -38,6 +38,10 @@ create index if not exists rate_limits_reset_at_idx
   on public.rate_limits (reset_at);
 
 alter table public.rate_limits enable row level security;
+-- Forced like every server-only table (rls_isolation.sql requires it). The
+-- SECURITY DEFINER functions run as postgres (BYPASSRLS), so this changes
+-- nothing for them.
+alter table public.rate_limits force row level security;
 
 revoke all on table public.rate_limits from public;
 revoke all on table public.rate_limits from anon, authenticated;
