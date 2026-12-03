@@ -91,7 +91,10 @@ export function TerminalClient({
   requireActiveStaff = false,
   locationName = "Register",
   giftCards = false,
+  usdcReady = true,
 }: {
+  /** Server-computed: false hides the USDC tender (real USDC not ready). */
+  usdcReady?: boolean;
   /** Display name of the active location (server-resolved). */
   locationName?: string;
   initialTenantId?: string;
@@ -534,6 +537,7 @@ export function TerminalClient({
           locationId={location}
           paymentSettings={paymentSettings}
           cardReady={cardReady}
+          usdcReady={usdcReady}
           giftCards={giftCards}
           locationName={locationName}
           onClose={() => {

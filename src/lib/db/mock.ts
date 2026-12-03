@@ -62,6 +62,8 @@ import type {
 import {
   FINGERPRINT_STATUSES,
   LiveTenderConflictError,
+  UsdcTxHashReusedError,
+  holdsUsdcTxHash,
   PaymentSessionConflictError,
   ONE_LIVE_TENDER_RAILS,
   tenderFingerprint,
@@ -1941,6 +1943,26 @@ export const mockDriver: PosDriver = {
     };
   },
 
+  async claimUsdcTxHash(paymentId: string, txHash: string): Promise<Payment | null> {
+    const p = payments.get(paymentId);
+    if (!p || p.status !== "pending" || p.crypto_tx_hash) return null;
+    const next: Payment = { ...p, crypto_tx_hash: txHash, crypto_chain: "base", updated_at: nowIso() };
+    // Mirror payments_usdc_tx_hash_uq.
+    if (
+      holdsUsdcTxHash(next) &&
+      [...payments.values()].some(
+        (o) =>
+          o.id !== paymentId &&
+          holdsUsdcTxHash(o) &&
+          o.crypto_tx_hash!.toLowerCase() === txHash.toLowerCase(),
+      )
+    ) {
+      throw new UsdcTxHashReusedError();
+    }
+    payments.set(paymentId, next);
+    return next;
+  },
+
   async upsertPayment(payment: Payment): Promise<Payment> {
     const existing = payments.get(payment.id);
     // Mirror payments_one_live_card_or_cb: one live card/Coinbase tender per
@@ -1957,6 +1979,18 @@ export const mockDriver: PosDriver = {
       )
     ) {
       throw new LiveTenderConflictError();
+    }
+    // Mirror payments_usdc_tx_hash_uq: one onchain tx pays one tender.
+    if (
+      holdsUsdcTxHash(payment) &&
+      [...payments.values()].some(
+        (p) =>
+          p.id !== payment.id &&
+          holdsUsdcTxHash(p) &&
+          p.crypto_tx_hash!.toLowerCase() === payment.crypto_tx_hash!.toLowerCase(),
+      )
+    ) {
+      throw new UsdcTxHashReusedError();
     }
     if (existing) {
       const merged: Payment = {

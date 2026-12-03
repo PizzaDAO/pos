@@ -75,6 +75,8 @@ export interface PaymentScreenProps {
   paymentSettings: PaymentSettings;
   /** False hides card tenders (tenant not Stripe-onboarded in real mode). */
   cardReady?: boolean;
+  /** False hides the USDC tender (real USDC cannot settle yet, audit P2-11). */
+  usdcReady?: boolean;
   /** Offer the gift card / store credit tender. */
   giftCards?: boolean;
   onClose: () => void;
@@ -87,6 +89,7 @@ export function PaymentScreen({
   locationId,
   paymentSettings,
   cardReady = true,
+  usdcReady = true,
   giftCards = false,
   locationName,
   onClose,
@@ -351,7 +354,9 @@ export function PaymentScreen({
                   <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
                     {/* "Card — Stripe (online)" makes no sense at the till. */}
                     {PAYMENT_RAIL_KEYS.filter(
-                      (key) => key !== "stripe_online",
+                      (key) =>
+                        key !== "stripe_online" &&
+                        (usdcReady || key !== "crypto_onchain_usdc"),
                     ).map((key) => (
                       <button
                         key={key}

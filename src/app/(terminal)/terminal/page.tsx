@@ -5,6 +5,7 @@ import { requireLocationSurface } from "@/lib/auth/guard";
 import { roleInTenant } from "@/lib/auth/session";
 import { requiresPinStaff } from "@/lib/auth/active-staff";
 import { giftCardsEnabled } from "@/lib/giftcards/limits";
+import { inStoreUsdcAvailable } from "@/lib/payments/env";
 
 export const metadata: Metadata = {
   title: "Terminal",
@@ -41,6 +42,7 @@ export default async function TerminalPage({
       deviceRole={roleInTenant(ctx.user, ctx.tenantId) ?? undefined}
       requireActiveStaff={await requiresPinStaff(ctx.tenantId)}
       giftCards={giftCardsEnabled()}
+      usdcReady={inStoreUsdcAvailable()}
       locationName={
         ctx.locations.find((l) => l.id === ctx.locationId)?.name ?? undefined
       }

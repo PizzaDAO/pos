@@ -301,13 +301,17 @@ describe("3: simulated rails cannot pay an online order in a real environment", 
   });
 
   it("configured crypto is offered", async () => {
+    // Fully configured only (audit P2-11): Coinbase needs its webhook secret.
     vi.stubEnv("BASE_RPC_URL", "http://rpc.example");
+    vi.stubEnv("CRYPTO_PAY_TO_ADDRESS", "0x1111111111111111111111111111111111111111");
     vi.stubEnv("COINBASE_COMMERCE_API_KEY", "cb_key");
+    vi.stubEnv("COINBASE_COMMERCE_WEBHOOK_SECRET", "cb_whsec");
     const res = await shopLocationGET(
       new Request("http://localhost/api/shop/location?slug=tonys-uptown"),
     );
     expect((await res.json()).cryptoReady).toEqual({
-      crypto_onchain_usdc: true,
+      // Real USDC stays hidden until a tx-hash submit route exists (P2-11 review).
+      crypto_onchain_usdc: false,
       crypto_coinbase: true,
     });
   });
@@ -467,5 +471,28 @@ describe("8: refunds", () => {
     // isUuid applies to paymentId; give the tender a UUID id via a fresh one.
     expect([200, 422]).toContain((await refundPOST(mk("ok-1"))).status);
     expect((await refundPOST(mk("bad id with spaces!!"))).status).toBe(422);
+  });
+});
+
+describe("audit P2-11 review: real USDC cannot be started at the till either", () => {
+  it("an in-store USDC tender is refused (409) once USDC is really configured", async () => {
+    vi.stubEnv("BASE_RPC_URL", "http://rpc.example");
+    vi.stubEnv("CRYPTO_PAY_TO_ADDRESS", "0x1111111111111111111111111111111111111111");
+    const orderId = await seedOrder("in_store");
+    const res = await paymentsPOST(
+      payReq(orderId, { paymentId: "till-usdc-real", rail: "crypto_onchain_usdc", amountCents: 2500 }),
+    );
+    expect(res.status).toBe(409);
+    expect((await res.json()).code).toBe("usdc_unavailable");
+    expect(await getPosDriver().getPayment("till-usdc-real")).toBeNull();
+  });
+
+  it("simulated (unconfigured) USDC still works at the till", async () => {
+    const orderId = await seedOrder("in_store");
+    const res = await paymentsPOST(
+      payReq(orderId, { paymentId: "till-usdc-sim", rail: "crypto_onchain_usdc", amountCents: 2500 }),
+    );
+    expect(res.status).toBe(201);
+    expect((await getPosDriver().getPayment("till-usdc-sim"))?.simulated).toBe(true);
   });
 });
