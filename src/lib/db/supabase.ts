@@ -64,6 +64,7 @@ import type {
 } from "./payment-types";
 import {
   LiveTenderConflictError,
+  UsdcTxHashReusedError,
   PaymentSessionConflictError,
 } from "./payment-types";
 import { isLiveOrderStatus, isUnpaidOnlineStatus, OrderIdTakenError } from "./menu-types";
@@ -2759,6 +2760,10 @@ export function createSupabaseDriver(config: SupabaseDriverConfig): PosDriver {
         res.error?.message.includes("payments_one_live_terminal")
       ) {
         throw new LiveTenderConflictError();
+      }
+      // One onchain USDC tx pays one tender (payments_usdc_tx_hash_uq).
+      if (res.error?.message.includes("payments_usdc_tx_hash_uq")) {
+        throw new UsdcTxHashReusedError();
       }
       return mapPayment(unwrap(res) as Row);
     },

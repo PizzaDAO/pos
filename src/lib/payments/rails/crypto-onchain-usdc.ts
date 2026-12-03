@@ -9,8 +9,9 @@
  *    `/api/payments/crypto/watch` route) checks confirmations and flips it to
  *    `captured` once the tx has enough confirmations.
  *
- * REAL path (BASE_RPC_URL set): `status` queries the Base RPC for the tx receipt
- * via `base-provider`. A real integration also generates a unique deposit
+ * REAL path (BASE_RPC_URL set): the payer's tx hash is submitted to
+ * `submitUsdcTxHash` (service.ts), which verifies the USDC Transfer log (token,
+ * recipient, amount, age, confirmations) via `crypto-verify` before capture. A real integration also generates a unique deposit
  * address / payment intent via the Privy stack (guarded by PRIVY_* env).
  *
  * SIMULATED path (no RPC, incl. preview): the charge auto-"confirms" after a
@@ -29,12 +30,12 @@ import type {
   RefundResult,
 } from "../PaymentRail";
 import { getOnchainConfig, isOnchainConfigured } from "../env";
-import { getTxConfirmations } from "../providers/base-provider";
+import { USDC_REQUIRED_CONFIRMATIONS } from "../crypto-verify";
 import { simId, simRaw, simTxHash } from "./simulate";
 
 const KEY = "crypto_onchain_usdc" as const;
 /** Required confirmations before we consider an onchain payment final. */
-const REQUIRED_CONFIRMATIONS = 3;
+const REQUIRED_CONFIRMATIONS = USDC_REQUIRED_CONFIRMATIONS;
 /** How long (ms) the simulated rail waits before reporting "confirmed". */
 const SIM_CONFIRM_MS = 6_000;
 /** Quote validity window (ms). */
@@ -149,15 +150,9 @@ export const cryptoOnchainUsdcRail: PaymentRail = {
         ? ("captured" as const)
         : ("pending" as const);
     }
-    // Real: the client reports the tx hash; we encode it in the charge id as
-    // `usdc_intent_<hash>` once known. Without a hash yet, still pending.
-    const hash = chargeId.startsWith("0x") ? chargeId : null;
-    if (!hash) return "pending" as const;
-    const { found, confirmations, status } = await getTxConfirmations(hash);
-    if (!found) return "pending" as const;
-    if (status === "reverted") return "failed" as const;
-    return confirmations >= REQUIRED_CONFIRMATIONS
-      ? ("captured" as const)
-      : ("pending" as const);
+    // Real: a bare status/hash proves nothing (audit L5). Settlement needs the
+    // tender (amount, pay-to, opened-at) to check the Transfer log against, so
+    // it happens in `submitUsdcTxHash`/`refreshPaymentStatus` (crypto-verify.ts).
+    return "pending" as const;
   },
 };

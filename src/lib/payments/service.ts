@@ -28,6 +28,12 @@ import { LiveTenderConflictError } from "@/lib/db/payment-types";
 import { captureError } from "@/lib/observability";
 import { recordAudit } from "@/lib/security/audit";
 import { cancelCoinbaseCharge } from "./providers/coinbase-client";
+import {
+  isTxHash,
+  verifyCoinbaseTender,
+  verifyUsdcTransfer,
+  type UsdcRejectReason,
+} from "./crypto-verify";
 import { finalizeOnlinePayment } from "@/lib/shop/finalize";
 import { deriveTenderId } from "./ids";
 import { UNPAYABLE_ORDER_STATUSES } from "@/lib/giftcards/order-math";
@@ -875,6 +881,16 @@ export async function refreshPaymentStatus(
   // An external tender has no rail to ask: it is exactly what the caller recorded.
   if (payment.rail === "external") return payment;
 
+  // REAL crypto tenders settle only on proof (audit P2-11 L5/L6), never on a
+  // bare status: USDC re-verifies its reported Transfer, Coinbase re-reads the
+  // charge and compares its price with the tender.
+  if (payment.rail === "crypto_onchain_usdc" && !payment.simulated) {
+    return settleUsdcTender(payment);
+  }
+  if (payment.rail === "crypto_coinbase" && !payment.simulated) {
+    return settleCoinbaseTender(payment);
+  }
+
   const rail = requirePaymentRail(payment.rail);
   const status = await rail.status(
     {
@@ -887,6 +903,111 @@ export async function refreshPaymentStatus(
   );
 
   return applyRailStatus(payment.id, status);
+}
+
+/**
+ * A reported USDC transfer cannot pay this tender (wrong token or recipient,
+ * underpaid, reverted, unknown, older than the tender...). Maps to HTTP 422;
+ * nothing is stored.
+ */
+export class UsdcTransferRejectedError extends Error {
+  readonly code = "usdc_transfer_rejected";
+  constructor(readonly reason: UsdcRejectReason | "bad_hash" | "not_usdc_tender") {
+    super(`That transaction cannot pay this order (${reason}).`);
+    this.name = "UsdcTransferRejectedError";
+  }
+}
+
+/**
+ * Record the payer's tx hash on a REAL pending USDC tender, after checking the
+ * transfer on chain (audit P2-11 L5). A hash that does not pay this tender is
+ * refused and not stored; one already used for another tender trips the unique
+ * index (`UsdcTxHashReusedError`). Captures once the transfer has enough
+ * confirmations; until then the tender stays pending and the watcher
+ * (`refreshPaymentStatus`) re-checks it.
+ */
+export async function submitUsdcTxHash(
+  paymentId: string,
+  txHash: string,
+): Promise<Payment | null> {
+  const driver = getPosDriver();
+  const payment = await driver.getPayment(paymentId);
+  if (!payment) return null;
+  if (payment.rail !== "crypto_onchain_usdc" || payment.simulated) {
+    throw new UsdcTransferRejectedError("not_usdc_tender");
+  }
+  if (!isTxHash(txHash)) throw new UsdcTransferRejectedError("bad_hash");
+  const hash = txHash.toLowerCase();
+  if (payment.crypto_tx_hash) {
+    // Settled or already linked: only the same hash is an idempotent retry.
+    if (payment.crypto_tx_hash.toLowerCase() !== hash) {
+      throw new UsdcTransferRejectedError("not_usdc_tender");
+    }
+    return refreshPaymentStatus(paymentId);
+  }
+  if (payment.status !== "pending") throw new UsdcTransferRejectedError("not_usdc_tender");
+
+  const verdict = await verifyUsdcTransfer(payment, hash);
+  if (verdict.status === "rejected") throw new UsdcTransferRejectedError(verdict.reason);
+  // Claim the hash first (the unique index refuses a reuse), then settle.
+  await driver.upsertPayment({
+    ...payment,
+    crypto_tx_hash: hash,
+    crypto_chain: "base",
+    updated_at: nowIso(),
+  });
+  return applyRailStatus(paymentId, verdict.status, {
+    raw: {
+      usdc_paid_units: verdict.paidUnits,
+      usdc_confirmations: verdict.confirmations,
+      ...(verdict.status === "captured" ? { usdc_overpaid: verdict.overpaid } : {}),
+    },
+  });
+}
+
+/** Watcher step for a real USDC tender: re-verify its linked transfer. */
+async function settleUsdcTender(payment: Payment): Promise<Payment | null> {
+  if (!payment.crypto_tx_hash) return payment; // no transfer reported yet
+  const verdict = await verifyUsdcTransfer(payment, payment.crypto_tx_hash);
+  if (verdict.status === "rejected") {
+    // Verified when linked, so only a reorg/dropped tx gets here: never capture.
+    captureError(new Error(`USDC transfer no longer verifies: ${verdict.reason}`), {
+      scope: "usdc-verify",
+      paymentId: payment.id,
+      orderId: payment.order_id,
+    });
+    return applyRailStatus(payment.id, "failed", {
+      raw: { usdc_reject_reason: verdict.reason },
+    });
+  }
+  return applyRailStatus(payment.id, verdict.status, {
+    raw: {
+      usdc_paid_units: verdict.paidUnits,
+      usdc_confirmations: verdict.confirmations,
+      ...(verdict.status === "captured" ? { usdc_overpaid: verdict.overpaid } : {}),
+    },
+  });
+}
+
+/**
+ * Settle a real Coinbase tender from the charge as Coinbase reports it NOW (a
+ * webhook body is never trusted, so a replayed or forged event changes
+ * nothing). A charge whose price, currency or payment id does not match the
+ * tender is never captured: it is left as is and alerted for review.
+ */
+export async function settleCoinbaseTender(payment: Payment): Promise<Payment | null> {
+  const verdict = await verifyCoinbaseTender(payment);
+  if (verdict.mismatch) {
+    captureError(new Error(`Coinbase charge does not match its tender: ${verdict.mismatch}`), {
+      scope: "coinbase-verify",
+      paymentId: payment.id,
+      orderId: payment.order_id,
+    });
+    return applyRailStatus(payment.id, payment.status, {
+      raw: { coinbase_mismatch: verdict.mismatch },
+    });
+  }
+  return applyRailStatus(payment.id, verdict.status);
 }
 
 /** True for a real (non-simulated) Stripe PaymentIntent tender. */

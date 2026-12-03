@@ -143,6 +143,15 @@ export function isCoinbaseConfigured(): boolean {
   return getCoinbaseConfig() !== null;
 }
 
+/**
+ * Coinbase can take REAL online payments: an API key AND the webhook secret
+ * (without it no webhook verifies, so a paid charge would never settle). A key
+ * alone is configured (the rail is real) but not ready (audit P2-11 L6).
+ */
+export function isCoinbaseReady(): boolean {
+  return !!getCoinbaseConfig()?.webhookSecret;
+}
+
 /** Onchain USDC (Base) is "configured" once an RPC URL is present. */
 export function getOnchainConfig(): {
   rpcUrl: string;
@@ -171,6 +180,16 @@ export function getOnchainConfig(): {
 
 export function isOnchainConfigured(): boolean {
   return getOnchainConfig() !== null;
+}
+
+/**
+ * Onchain USDC can take REAL payments: an RPC URL, a valid pay-to address and a
+ * valid USDC contract (capture checks the Transfer log against both, audit L5).
+ */
+export function isOnchainReady(): boolean {
+  const c = getOnchainConfig();
+  const addr = /^0x[0-9a-fA-F]{40}$/;
+  return !!c && addr.test(c.payToAddress) && addr.test(c.usdcAddress);
 }
 
 /**

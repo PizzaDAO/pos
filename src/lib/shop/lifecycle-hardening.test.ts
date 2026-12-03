@@ -342,7 +342,14 @@ describe("2a: closing a pending Coinbase tender cancels the charge at Coinbase",
       }
       return new Response(
         JSON.stringify({
-          data: { id: "cb_1", code: "C", hosted_url: "u", timeline: [{ status: "NEW" }, { status: "COMPLETED" }] },
+          data: {
+            id: "cb_1",
+            code: "C",
+            hosted_url: "u",
+            timeline: [{ status: "NEW" }, { status: "COMPLETED" }],
+            // Captured only when the charge's price matches the tender (audit P2-11 L6).
+            pricing: { local: { amount: "36.00", currency: "USD" } },
+          },
         }),
         { status: 200 },
       );

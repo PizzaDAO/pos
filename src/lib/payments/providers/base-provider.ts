@@ -59,3 +59,43 @@ export async function getTxConfirmations(txHash: string): Promise<{
   const status = receipt.status === "0x1" ? "success" : "reverted";
   return { found: true, confirmations, status };
 }
+
+/** One EVM log from a transaction receipt. */
+export interface TxLog {
+  address: string;
+  topics: string[];
+  data: string;
+}
+
+/**
+ * A mined transaction receipt with its logs, confirmation count and block time
+ * (audit L5: the USDC rail verifies the Transfer log, not just "confirmed").
+ * Null when the tx is unknown or not yet mined.
+ */
+export async function getMinedReceipt(txHash: string): Promise<{
+  status: "success" | "reverted";
+  confirmations: number;
+  blockTimestamp: number;
+  logs: TxLog[];
+} | null> {
+  const receipt = await rpc<{
+    blockNumber: string | null;
+    status: string | null;
+    logs?: TxLog[];
+  } | null>("eth_getTransactionReceipt", [txHash]);
+  if (!receipt || receipt.blockNumber === null) return null;
+  const txBlock = Number.parseInt(receipt.blockNumber, 16);
+  const [head, block] = await Promise.all([
+    getBlockNumber(),
+    rpc<{ timestamp: string } | null>("eth_getBlockByNumber", [
+      receipt.blockNumber,
+      false,
+    ]),
+  ]);
+  return {
+    status: receipt.status === "0x1" ? "success" : "reverted",
+    confirmations: Math.max(0, head - txBlock + 1),
+    blockTimestamp: block ? Number.parseInt(block.timestamp, 16) : 0,
+    logs: receipt.logs ?? [],
+  };
+}

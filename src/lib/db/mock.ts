@@ -61,6 +61,8 @@ import type {
 import {
   FINGERPRINT_STATUSES,
   LiveTenderConflictError,
+  UsdcTxHashReusedError,
+  holdsUsdcTxHash,
   PaymentSessionConflictError,
   ONE_LIVE_TENDER_RAILS,
   tenderFingerprint,
@@ -1912,6 +1914,18 @@ export const mockDriver: PosDriver = {
       )
     ) {
       throw new LiveTenderConflictError();
+    }
+    // Mirror payments_usdc_tx_hash_uq: one onchain tx pays one tender.
+    if (
+      holdsUsdcTxHash(payment) &&
+      [...payments.values()].some(
+        (p) =>
+          p.id !== payment.id &&
+          holdsUsdcTxHash(p) &&
+          p.crypto_tx_hash!.toLowerCase() === payment.crypto_tx_hash!.toLowerCase(),
+      )
+    ) {
+      throw new UsdcTxHashReusedError();
     }
     if (existing) {
       const merged: Payment = {
