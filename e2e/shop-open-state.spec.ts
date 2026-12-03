@@ -15,6 +15,7 @@ import {
   SHOP_TENANT_SLUG,
   SHOP_LOCATION_SLUG_PICKUP_ONLY,
 } from "./support/env";
+import { buildHalfAndHalf } from "./support/terminal";
 
 const PATH = `/shop/${SHOP_TENANT_SLUG}/${SHOP_LOCATION_SLUG_PICKUP_ONLY}`;
 
@@ -67,4 +68,35 @@ test.describe("at 390 px", () => {
     );
     expect(overflow).toBeLessThanOrEqual(0);
   });
+});
+
+test("a returning customer's saved cart hydrates without a mismatch", async ({
+  page,
+}) => {
+  // Save a cart the way a customer would, then come back to the store.
+  await page.goto(PATH, { waitUntil: "domcontentloaded" });
+  await buildHalfAndHalf(page, {
+    itemName: "Pepperoni",
+    leftTopping: "Mushrooms",
+    rightTopping: "Onions",
+    addButtonName: "Add to order",
+  });
+  await expect(page.getByRole("button", { name: /View cart/ })).toBeVisible();
+
+  const errors: string[] = [];
+  page.on("console", (m) => {
+    if (m.type() === "error") errors.push(m.text());
+  });
+  page.on("pageerror", (e) => errors.push(e.message));
+  await page.reload({ waitUntil: "load" });
+
+  // The saved cart is back (loaded after hydration)...
+  await expect(
+    page.getByRole("button", { name: /View cart · 1 item/ }),
+  ).toBeVisible();
+  // ...and React reported no hydration mismatch (#418 is its minified code).
+  await page.waitForTimeout(500);
+  expect(errors.filter((e) => /hydrat|#418|did not match/i.test(e))).toEqual(
+    [],
+  );
 });

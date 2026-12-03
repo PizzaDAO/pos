@@ -81,6 +81,11 @@ export const useCustomerCart = create<CustomerCartState>()(
 
       clear: () => set({ items: [] }),
     }),
-    { name: "pos-customer-cart" },
+    {
+      name: "pos-customer-cart",
+      // The storefront is server-rendered with an empty cart; ShopClient calls
+      // `persist.rehydrate()` after mount so hydration matches (W1 review).
+      skipHydration: true,
+    },
   ),
 );

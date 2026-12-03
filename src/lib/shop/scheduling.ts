@@ -24,6 +24,10 @@
  */
 import type { DayHours, FulfillmentSettings } from "@/lib/db";
 
+/** Shown when pickup and delivery are both switched off for the location. */
+export const ORDERING_OFF_REASON =
+  "This store isn't taking online orders right now.";
+
 /** Shown when the location has no usable IANA time zone (see the header). */
 export const TIMEZONE_UNSET_REASON =
   "Online ordering is paused: this store's time zone is not set.";
@@ -344,8 +348,13 @@ export interface StoreStatus {
   opensAt: string | null;
   /** Header copy in store time: "Open until 10 pm", "Closed, opens Fri 11 am". */
   label: string;
-  /** Set when online ordering is paused because the zone is unusable. */
+  /** Set when online ordering is paused (unusable zone, or ordering off). */
   reason?: string;
+  /**
+   * While closed: a customer can schedule for when it reopens, i.e. ordering is
+   * on and the next opening falls inside `scheduling_horizon_days`.
+   */
+  canOrderAhead: boolean;
 }
 
 /**
@@ -354,7 +363,13 @@ export interface StoreStatus {
  * this module: an unusable zone reads as closed with `TIMEZONE_UNSET_REASON`.
  */
 export function storeStatus(
-  settings: Pick<FulfillmentSettings, "hours">,
+  settings: Pick<FulfillmentSettings, "hours"> &
+    Partial<
+      Pick<
+        FulfillmentSettings,
+        "pickup_enabled" | "delivery_enabled" | "scheduling_horizon_days"
+      >
+    >,
   now: Date,
   timeZone: string | null | undefined,
 ): StoreStatus {
@@ -366,6 +381,20 @@ export function storeStatus(
       opensAt: null,
       label: "Online ordering paused",
       reason: TIMEZONE_UNSET_REASON,
+      canOrderAhead: false,
+    };
+  }
+  // Same defaults as the checkout: pickup on unless switched off.
+  const pickup = settings.pickup_enabled ?? true;
+  const delivery = settings.delivery_enabled ?? false;
+  if (!pickup && !delivery) {
+    return {
+      open: false,
+      closesAt: null,
+      opensAt: null,
+      label: "Not taking online orders",
+      reason: ORDERING_OFF_REASON,
+      canOrderAhead: false,
     };
   }
   const open = isOpenAt(settings.hours, now, tz);
@@ -376,11 +405,19 @@ export function storeStatus(
       closesAt: change?.toISOString() ?? null,
       opensAt: null,
       label: change ? `Open until ${shortTime(change, tz)}` : "Open now",
+      canOrderAhead: true,
     };
   }
   if (!change) {
-    return { open, closesAt: null, opensAt: null, label: "Closed" };
+    return {
+      open,
+      closesAt: null,
+      opensAt: null,
+      label: "Closed",
+      canOrderAhead: false,
+    };
   }
+  const horizonDays = settings.scheduling_horizon_days ?? 0;
   const days = localDayDiff(now, change, tz);
   const day =
     days === 0
@@ -393,6 +430,7 @@ export function storeStatus(
     closesAt: null,
     opensAt: change.toISOString(),
     label: `Closed, opens ${day}${shortTime(change, tz)}`,
+    canOrderAhead: change.getTime() <= now.getTime() + horizonDays * DAY_MS,
   };
 }
 

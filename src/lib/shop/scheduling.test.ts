@@ -6,6 +6,7 @@ import {
   generateSlotDays,
   generateSlots,
   isOpenAt as isOpenAtIn,
+  ORDERING_OFF_REASON,
   storeStatus,
   TIMEZONE_UNSET_REASON,
 } from "@/lib/shop/scheduling";
@@ -431,7 +432,54 @@ for (const processTz of ["UTC", "Asia/Tokyo", "America/Los_Angeles"]) {
           opensAt: null,
           label: "Online ordering paused",
           reason: TIMEZONE_UNSET_REASON,
+          canOrderAhead: false,
         });
+      });
+
+      it("is not open for ordering when pickup and delivery are both off", () => {
+        const off = settings({
+          pickup_enabled: false,
+          delivery_enabled: false,
+        });
+        expect(storeStatus(off, wed(12), NY)).toEqual({
+          open: false,
+          closesAt: null,
+          opensAt: null,
+          label: "Not taking online orders",
+          reason: ORDERING_OFF_REASON,
+          canOrderAhead: false,
+        });
+      });
+
+      it("offers ordering ahead only when the next opening is inside the horizon", () => {
+        // Closed now, opens at 11:00 today: well inside 5 days.
+        expect(storeStatus(settings(), wed(9), NY).canOrderAhead).toBe(true);
+        // Closed Thu-Sun; Wed 22:30 -> opens Mon 11:00, beyond a 3-day horizon.
+        const hours = dailyHours().map((h) =>
+          [4, 5, 6, 0].includes(h.weekday) ? { ...h, closed: true } : h,
+        );
+        expect(
+          storeStatus(
+            settings({ hours, scheduling_horizon_days: 3 }),
+            wed(22, 30),
+            NY,
+          ),
+        ).toMatchObject({ open: false, canOrderAhead: false });
+        expect(
+          storeStatus(
+            settings({ hours, scheduling_horizon_days: 5 }),
+            wed(22, 30),
+            NY,
+          ).canOrderAhead,
+        ).toBe(true);
+        // Delivery-only stores can still order ahead.
+        expect(
+          storeStatus(
+            settings({ pickup_enabled: false, delivery_enabled: true }),
+            wed(9),
+            NY,
+          ).canOrderAhead,
+        ).toBe(true);
       });
     });
 

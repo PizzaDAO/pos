@@ -61,11 +61,14 @@ export function ShopClient({
     const id = setInterval(() => setNowMs(Date.now()), 60_000);
     return () => clearInterval(id);
   }, []);
-  const hours = data?.settings.fulfillment?.hours;
+  const fulfillment = data?.settings.fulfillment;
   const timeZone = data?.location.timezone;
   const status = useMemo(
-    () => (hours ? storeStatus({ hours }, new Date(nowMs), timeZone) : null),
-    [hours, nowMs, timeZone],
+    () =>
+      fulfillment
+        ? storeStatus(fulfillment, new Date(nowMs), timeZone)
+        : null,
+    [fulfillment, nowMs, timeZone],
   );
   const cartKey = storefrontKey(store);
 
@@ -85,8 +88,14 @@ export function ShopClient({
     number: string | null;
   } | null>(null);
 
-  // Bind the cart to this location (clears if switching shops).
+  // The persisted cart is loaded only after mount (`skipHydration` in
+  // customer-cart.ts): the server renders an empty cart, so the first client
+  // render must too, or a returning customer's saved cart breaks hydration.
+  // Then bind the cart to this location (clears if switching shops).
   useEffect(() => {
+    if (!useCustomerCart.persist.hasHydrated()) {
+      void useCustomerCart.persist.rehydrate();
+    }
     setLocation(cartKey);
   }, [cartKey, setLocation]);
 
@@ -216,7 +225,7 @@ export function ShopClient({
         >
           <p className="mx-auto max-w-5xl px-4 py-2 text-sm">
             {status.reason ??
-              (status.opensAt
+              (status.canOrderAhead
                 ? "We're closed right now. You can still order ahead for a later time."
                 : "We're closed right now.")}
           </p>
