@@ -116,6 +116,7 @@ import type {
 } from "./saas-types";
 import { ONBOARDING_STEPS } from "./saas-types";
 import { buildStarterMenu } from "@/lib/saas/menu-template";
+import { isPlatformBlocked } from "@/lib/saas/tenant-status";
 import {
   buildSalesReport,
   locationBusinessDate,
@@ -168,6 +169,20 @@ function nowIso(): string {
  * business dates: covers UTC-14..+14 and a business-day cutoff of up to a day.
  */
 const REPORT_TZ_MARGIN_MS = 2 * 86_400_000;
+
+/** PostgREST / Postgres "no such column" (a migration not applied yet). */
+function isMissingColumn(err: { code?: string; message?: string }): boolean {
+  return (
+    err.code === "PGRST204" ||
+    err.code === "42703" ||
+    /column .* does not exist|could not find the .* column/i.test(err.message ?? "")
+  );
+}
+
+/** Escape LIKE wildcards so `ilike` is an exact, case-insensitive match. */
+function likeExact(v: string): string {
+  return v.replace(/[\\%_]/g, (c) => `\\${c}`);
+}
 
 /** PostgREST / Postgres "no such function" (a migration not applied yet). */
 function isMissingFunction(err: { code?: string; message?: string }): boolean {
@@ -1424,34 +1439,48 @@ export function createSupabaseDriver(config: SupabaseDriverConfig): PosDriver {
         ) as Row,
       );
 
+      // An EXISTING user is never attached as owner (audit 2026-11-18 P1-10):
+      // the tenant stays ownerless until that user claims it by the emailed
+      // link (src/lib/auth/owner-claim.ts).
       const email = input.ownerEmail.trim().toLowerCase();
-      let ownerRow = unwrap(
-        await sb.from("users").select("*").eq("email", email).maybeSingle(),
-      ) as Row | null;
-      if (!ownerRow) {
-        ownerRow = unwrap(
+      // Case-insensitive: users.email may hold mixed case (auth bridge).
+      const existingUser = unwrap(
+        await sb.from("users").select("id").ilike("email", likeExact(email)).limit(1),
+      ) as Row[];
+      let owner: User | null = null;
+      if (existingUser.length === 0) {
+        owner = mapUser(
+          unwrap(
+            await sb
+              .from("users")
+              .insert({ id: genUuid(), email, created_at: now })
+              .select()
+              .single(),
+          ) as Row,
+        );
+        // Owner membership so RLS lets them operate the tenant immediately.
+        unwrap(
           await sb
-            .from("users")
-            .insert({ id: genUuid(), email, created_at: now })
-            .select()
-            .single(),
-        ) as Row;
+            .from("memberships")
+            .insert({
+              id: genUuid(),
+              user_id: owner.id,
+              tenant_id: tenant.id,
+              role: "owner",
+              created_at: now,
+            })
+            .select(),
+        );
+      } else {
+        // Pending claim: remember which email may claim it (migration
+        // 20261204000710). Before that migration the claim link still works;
+        // only resend and the pending-owner gates are unavailable.
+        const res = await sb
+          .from("tenants")
+          .update({ pending_owner_email: email })
+          .eq("id", tenant.id);
+        if (res.error && !isMissingColumn(res.error)) unwrap(res);
       }
-      const owner = mapUser(ownerRow);
-
-      // Owner membership so RLS lets them operate the tenant immediately.
-      unwrap(
-        await sb
-          .from("memberships")
-          .insert({
-            id: genUuid(),
-            user_id: owner.id,
-            tenant_id: tenant.id,
-            role: "owner",
-            created_at: now,
-          })
-          .select(),
-      );
 
       unwrap(
         await sb
@@ -1468,6 +1497,96 @@ export function createSupabaseDriver(config: SupabaseDriverConfig): PosDriver {
       );
 
       return { tenant, owner };
+    },
+
+    async claimTenantOwner(tenantId, userId) {
+      const tenant = await this.getTenant(tenantId);
+      if (!tenant) return "not_found";
+      const owners = unwrap(
+        await sb
+          .from("memberships")
+          .select("user_id")
+          .eq("tenant_id", tenantId)
+          .eq("role", "owner"),
+      ) as Row[];
+      if (owners.length > 0) {
+        if (!owners.some((r) => r.user_id === userId)) return "already_owned";
+      } else {
+        const res = await sb
+          .from("memberships")
+          .insert({
+            id: genUuid(),
+            user_id: userId,
+            tenant_id: tenantId,
+            role: "owner",
+            created_at: nowIso(),
+          })
+          .select();
+        // A double-click / second tab raced us to the same membership row.
+        if (res.error && res.error.code !== "23505") unwrap(res);
+      }
+      const cleared = await sb
+        .from("tenants")
+        .update({ pending_owner_email: null })
+        .eq("id", tenantId);
+      if (cleared.error && !isMissingColumn(cleared.error)) unwrap(cleared);
+      return "claimed";
+    },
+
+    async getPendingOwnerEmail(tenantId) {
+      const res = await sb
+        .from("tenants")
+        .select("pending_owner_email")
+        .eq("id", tenantId)
+        .maybeSingle();
+      if (res.error && isMissingColumn(res.error)) return null;
+      const r = unwrap(res) as Row | null;
+      return (r?.pending_owner_email as string | null) ?? null;
+    },
+
+    async listPendingOwnerClaims(email) {
+      const res = await sb
+        .from("tenants")
+        .select("*")
+        .ilike("pending_owner_email", likeExact(email.trim().toLowerCase()))
+        .order("created_at", { ascending: false })
+        .limit(10);
+      if (res.error && isMissingColumn(res.error)) return [];
+      return (unwrap(res) as Row[]).map(mapTenant);
+    },
+
+    async cancelStaleOwnerlessTenants(createdBefore) {
+      const res = await sb
+        .from("tenants")
+        .select("id")
+        .not("pending_owner_email", "is", null)
+        .neq("status", "cancelled")
+        .lt("created_at", createdBefore)
+        .limit(200);
+      if (res.error && isMissingColumn(res.error)) return [];
+      const ids = (unwrap(res) as Row[]).map((r) => r.id as string);
+      if (ids.length === 0) return [];
+      const live = new Set(
+        (
+          unwrap(
+            await sb
+              .from("tenant_onboarding")
+              .select("tenant_id")
+              .in("tenant_id", ids)
+              .eq("live", true),
+          ) as Row[]
+        ).map((r) => r.tenant_id as string),
+      );
+      const stale = ids.filter((id) => !live.has(id));
+      if (stale.length === 0) return [];
+      unwrap(
+        await sb
+          .from("tenants")
+          .update({ status: "cancelled" })
+          .in("id", stale)
+          .not("pending_owner_email", "is", null),
+      );
+      return stale;
     },
 
     async setTenantStatus(tenantId, status, opts) {
@@ -1938,7 +2057,8 @@ export function createSupabaseDriver(config: SupabaseDriverConfig): PosDriver {
       // tenants.slug is globally unique; locations.slug is unique per tenant
       // (unique (tenant_id, slug)) — so the pair resolves at most one row.
       const tenant = await this.getTenantBySlug(tenantSlug);
-      if (!tenant) return null;
+      // A platform-suspended/cancelled tenant has no storefront (audit P1-8).
+      if (!tenant || isPlatformBlocked(tenant)) return null;
       const r = unwrap(
         await sb
           .from("locations")
@@ -1952,11 +2072,27 @@ export function createSupabaseDriver(config: SupabaseDriverConfig): PosDriver {
 
     async listLocationsBySlug(slug) {
       // NOT maybeSingle(): several tenants may share a location slug.
-      return (
-        unwrap(
-          await sb.from("locations").select("*").eq("slug", slug).limit(50),
-        ) as Row[]
-      ).map(mapLocation);
+      const rows = unwrap(
+        await sb.from("locations").select("*").eq("slug", slug).limit(50),
+      ) as Row[];
+      if (rows.length === 0) return [];
+      // Drop locations of platform-suspended/cancelled tenants (audit P1-8).
+      const tenantIds = [...new Set(rows.map((r) => r.tenant_id as string))];
+      const open = new Set(
+        (
+          unwrap(
+            await sb
+              .from("tenants")
+              .select("id, status, suspended_by_platform")
+              .in("id", tenantIds),
+          ) as Row[]
+        )
+          .filter((t) => !isPlatformBlocked(mapTenant(t)))
+          .map((t) => t.id as string),
+      );
+      return rows
+        .filter((r) => open.has(r.tenant_id as string))
+        .map(mapLocation);
     },
 
     async getMenu(tenantId, locationId, opts) {

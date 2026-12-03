@@ -16,6 +16,7 @@ import { getPosDriver } from "@/lib/db";
 import { isLiveOrderStatus } from "@/lib/db/menu-types";
 import type { Order, OrderItem } from "@/lib/db";
 import { captureError } from "@/lib/observability";
+import { isPlatformBlocked } from "@/lib/saas/tenant-status";
 import { buildTestDoc, buildTicketDoc, buildVoidTicketDoc } from "./ticket";
 import {
   formatToken,
@@ -82,9 +83,14 @@ export async function authenticatePrinter(
 ): Promise<Printer | null> {
   const parsed = parseToken(token);
   if (!parsed) return null;
-  const printer = await getPosDriver().getPrinter(parsed.printerId);
+  const driver = getPosDriver();
+  const printer = await driver.getPrinter(parsed.printerId);
   if (!printer || printer.protocol !== protocol) return null;
-  return secretMatches(parsed.secret, printer.token_hash) ? printer : null;
+  if (!secretMatches(parsed.secret, printer.token_hash)) return null;
+  // A platform-suspended/cancelled tenant's printers are refused like a bad
+  // token (audit 2026-11-18 pos P1-8): no tickets leave the queue.
+  if (isPlatformBlocked(await driver.getTenant(printer.tenant_id))) return null;
+  return printer;
 }
 
 /** Record that the printer checked in, sweep its overdue jobs. */

@@ -27,6 +27,7 @@ import {
   isSimulatedAccount,
 } from "@/lib/payments/connect";
 import { requireTenantAdminOrOnboarding } from "@/lib/auth/onboarding-token";
+import { requireOwnerClaimed } from "@/lib/auth/owner-claim";
 import { recordAudit } from "@/lib/security";
 
 export const runtime = "nodejs";
@@ -82,6 +83,9 @@ export async function POST(request: Request) {
   // start/modify Connect onboarding — this controls where card revenue settles.
   const auth = await requireTenantAdminOrOnboarding(request, body.tenantId);
   if (!auth.ok) return auth.res;
+  // Not while the business waits for its owner to claim it (review P2-1).
+  const pendingOwner = await requireOwnerClaimed(auth.tenantId);
+  if (pendingOwner) return pendingOwner;
 
   // Redirect targets must stay on this origin (no open redirect via Stripe).
   const origin = new URL(request.url).origin;

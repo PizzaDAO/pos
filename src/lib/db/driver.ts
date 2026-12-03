@@ -228,10 +228,39 @@ export interface PosDriver {
    * Create a brand-new tenant + its owner user (modelled as a User + an owner
    * Membership). The tenant starts in `suspended` (pre-go-live) status with a
    * unique slug derived from the business name. Onboarding state is initialised.
+   *
+   * When `ownerEmail` already belongs to a user, that user is NEVER attached:
+   * the tenant is created with no owner (pending a claim, see
+   * src/lib/auth/owner-claim.ts) and `owner` is null (audit 2026-11-18 P1-10).
    */
   createTenant(
     input: CreateTenantInput,
-  ): Promise<{ tenant: Tenant; owner: User }>;
+  ): Promise<{ tenant: Tenant; owner: User | null }>;
+
+  /**
+   * Make `userId` the owner of a tenant that has NO owner yet (a pending
+   * signup claim). "already_owned" when some owner exists (idempotent
+   * "claimed" when it is this user); "not_found" for an unknown tenant.
+   */
+  claimTenantOwner(
+    tenantId: string,
+    userId: string,
+  ): Promise<"claimed" | "already_owned" | "not_found">;
+
+  /**
+   * The email that may claim this ownerless tenant (set by createTenant for an
+   * existing user's email, cleared by claimTenantOwner); null otherwise.
+   */
+  getPendingOwnerEmail(tenantId: string): Promise<string | null>;
+
+  /** Tenants still waiting for `email` to claim them (newest first, max 10). */
+  listPendingOwnerClaims(email: string): Promise<Tenant[]>;
+
+  /**
+   * Cancel ownerless (pending-claim) tenants created before `createdBefore`
+   * that never went live. Returns the cancelled tenant ids.
+   */
+  cancelStaleOwnerlessTenants(createdBefore: string): Promise<string[]>;
 
   /**
    * Update a tenant's lifecycle status (active/suspended/cancelled). With

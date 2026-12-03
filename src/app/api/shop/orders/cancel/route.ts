@@ -25,7 +25,11 @@ import { cancelOpenOnlineIntents } from "@/lib/payments/service";
 import { cancelDeliveryForOrder } from "@/lib/delivery/service";
 import { cancelOnlineCheckout } from "@/lib/shop/lifecycle";
 import { CANCEL_WINDOW_MS } from "@/lib/shop/cancel-window";
-import { enforceRateLimit, isClientId, readJsonBody } from "@/lib/security";
+import {
+  enforceSharedRateLimit,
+  isClientId,
+  readJsonBody,
+} from "@/lib/security";
 
 export const runtime = "nodejs";
 
@@ -33,7 +37,7 @@ const CANNOT_CANCEL = "This order can no longer be canceled.";
 const HAS_PAYMENT = "This order has a payment and can't be canceled here.";
 
 export async function POST(request: Request) {
-  const limited = enforceRateLimit(request, "orders");
+  const limited = await enforceSharedRateLimit(request, "orders");
   if (limited) return limited;
 
   const parsed = await readJsonBody(request);
