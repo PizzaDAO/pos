@@ -55,6 +55,7 @@ import {
 import { OpenOrdersPanel, useOpenOrders } from "./open-orders";
 import { PaymentScreen } from "./payment-screen";
 import { GiftCardsDialog } from "./gift-cards-dialog";
+import { SmsOptInDialog } from "./sms-optin-dialog";
 
 function newUuid(): string {
   if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
@@ -125,6 +126,7 @@ export function TerminalClient({
   const [showQueue, setShowQueue] = useState(false);
   const [showOpenOrders, setShowOpenOrders] = useState(false);
   const [showGiftCards, setShowGiftCards] = useState(false);
+  const [showSmsOptIn, setShowSmsOptIn] = useState(false);
   const queuedStaff: QueuedStaff | null = activeStaff
     ? {
         id: activeStaff.id,
@@ -438,6 +440,7 @@ export function TerminalClient({
         onSwitchStaff={() => setShowStaffSwitch(true)}
         readerScope={{ tenantId: menu.tenantId, locationId: location }}
         onGiftCards={giftCards && sync.online ? () => setShowGiftCards(true) : undefined}
+        onSmsOptIn={sync.online ? () => setShowSmsOptIn(true) : undefined}
       />
 
       <div
@@ -556,6 +559,25 @@ export function TerminalClient({
             setPayOrderId(id);
           }}
           onClose={() => setShowGiftCards(false)}
+        />
+      )}
+
+      {showSmsOptIn && (
+        <SmsOptInDialog
+          tenantId={menu.tenantId}
+          activeStaffName={activeStaff?.name ?? null}
+          onSwitchStaff={() => {
+            setShowSmsOptIn(false);
+            setShowStaffSwitch(true);
+          }}
+          onDone={(recordedBy) => {
+            setShowSmsOptIn(false);
+            toast({
+              title: `Signed up for texts, recorded by ${recordedBy}`,
+              variant: "success",
+            });
+          }}
+          onClose={() => setShowSmsOptIn(false)}
         />
       )}
 

@@ -81,6 +81,8 @@ export interface StatusBarProps {
   readerScope?: { tenantId: string; locationId: string };
   /** Open the gift cards dialog (sell / reload / balance / store credit). */
   onGiftCards?: () => void;
+  /** Open the in-person text-offers sign-up (SMS opt-in). */
+  onSmsOptIn?: () => void;
 }
 
 export function StatusBar({
@@ -97,6 +99,7 @@ export function StatusBar({
   openOrdersCount = 0,
   onOpenOrders,
   onGiftCards,
+  onSmsOptIn,
 }: StatusBarProps) {
   return (
     <>
@@ -140,6 +143,15 @@ export function StatusBar({
             className="h-11 rounded-full border px-4 text-sm font-medium touch-manipulation hover:bg-secondary"
           >
             Gift cards
+          </button>
+        )}
+        {onSmsOptIn && (
+          <button
+            type="button"
+            onClick={onSmsOptIn}
+            className="h-11 rounded-full border px-4 text-sm font-medium touch-manipulation hover:bg-secondary"
+          >
+            Text offers
           </button>
         )}
         {readerScope && <ReaderChip {...readerScope} />}
