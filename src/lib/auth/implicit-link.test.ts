@@ -4,7 +4,11 @@
  * or expired link.
  */
 import { describe, expect, it, vi } from "vitest";
-import { AuthApiError, AuthSessionMissingError } from "@supabase/supabase-js";
+import {
+  AuthApiError,
+  AuthRetryableFetchError,
+  AuthSessionMissingError,
+} from "@supabase/supabase-js";
 import {
   completeImplicitSignIn,
   currentUserIdFromGetUser,
@@ -188,7 +192,7 @@ describe("completeImplicitSignIn: already signed in, bad link", () => {
 });
 
 describe("currentUserIdFromGetUser (confirm page wiring)", () => {
-  const upstream = () => new AuthApiError("upstream down", 500, undefined);
+  const upstream = () => new AuthRetryableFetchError("upstream down", 503);
 
   it("returns the signed-in user's id", () => {
     expect(
@@ -205,7 +209,20 @@ describe("currentUserIdFromGetUser (confirm page wiring)", () => {
     ).toBeNull();
   });
 
-  it("any other error throws, so the caller fails closed", () => {
+  it("a dead session (4xx, e.g. refresh_token_not_found) is null: the claim link still works", () => {
+    expect(
+      currentUserIdFromGetUser({
+        data: { user: null },
+        error: new AuthApiError(
+          "Invalid Refresh Token: Refresh Token Not Found",
+          400,
+          "refresh_token_not_found",
+        ),
+      }),
+    ).toBeNull();
+  });
+
+  it("a retryable error (network or 5xx) throws, so the caller fails closed", () => {
     expect(() =>
       currentUserIdFromGetUser({ data: { user: null }, error: upstream() }),
     ).toThrow("upstream down");

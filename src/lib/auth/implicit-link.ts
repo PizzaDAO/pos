@@ -22,7 +22,7 @@
  * Pure apart from the injected `setSession` / `getCurrentUserId`; safe in the
  * browser.
  */
-import { isAuthSessionMissingError } from "@supabase/supabase-js";
+import { isAuthRetryableFetchError } from "@supabase/supabase-js";
 import { safeRedirectPath } from "./safe-redirect";
 
 export type ImplicitFragment =
@@ -64,15 +64,18 @@ export function jwtSubject(token: string): string | null {
 
 /**
  * The current user's id from a `supabase.auth.getUser()` result. getUser()
- * reports failures as `{ error }` instead of throwing: no session is null, but
- * any other error (network, auth server) throws so completeImplicitSignIn
- * fails closed instead of treating "unknown" as "signed out".
+ * reports failures as `{ error }` instead of throwing. Only a retryable error
+ * (network or 5xx: the session's state is unknown) throws, so
+ * completeImplicitSignIn fails closed. Anything else (no session, or a dead
+ * one: a 4xx like refresh_token_not_found, after which auth-js has already
+ * dropped the local session) means signed out, so a valid link still works.
  */
 export function currentUserIdFromGetUser(res: {
   data: { user: { id: string } | null };
   error: unknown;
 }): string | null {
-  if (res.error && !isAuthSessionMissingError(res.error)) throw res.error;
+  if (isAuthRetryableFetchError(res.error)) throw res.error;
+  if (res.error) return null;
   return res.data.user?.id ?? null;
 }
 
