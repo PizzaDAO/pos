@@ -29,7 +29,8 @@ import { useMemo, useState } from "react";
 import { Ban, CreditCard, Loader2, Percent, RotateCcw, X } from "lucide-react";
 import type { AdjustmentKind, AdjustmentRecord } from "@/lib/db";
 import { reasonLabel } from "@/lib/adjustments/reasons";
-import { AdjustOrderDialog, type AdjustMode } from "./adjust-order-dialog";
+import dynamic from "next/dynamic";
+import type { AdjustMode } from "./adjust-order-dialog";
 import type { PaymentSettings } from "@/lib/db";
 import type { PaymentRailKey } from "@/lib/payments/PaymentRail";
 import { Button } from "@/components/ui/button";
@@ -46,6 +47,12 @@ import { isLiveCardTender, tenderReaderId } from "@/lib/store/use-card-reader";
 import { TipSelector } from "./tip-selector";
 import { GiftCardTender } from "./gift-card-tender";
 import { ReceiptView } from "./receipt-view";
+
+// Refund / void / comp loads on demand (audit P2-8).
+const AdjustOrderDialog = dynamic(
+  () => import("./adjust-order-dialog").then((m) => m.AdjustOrderDialog),
+  { ssr: false },
+);
 
 /** Short staff-facing method names (provider detail lives in Admin). */
 const STAFF_RAIL_LABELS: Record<PaymentRailKey, string> = {

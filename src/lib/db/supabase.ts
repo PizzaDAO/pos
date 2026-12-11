@@ -2298,27 +2298,37 @@ export function createSupabaseDriver(config: SupabaseDriverConfig): PosDriver {
           .eq("tenant_id", tenantId)
           .eq("location_id", locationId);
       // Two indexed reads in parallel (status / updated_at), not the last
-      // 1000 orders of history.
+      // 1000 orders of history. Active tickets OLDEST first, one past the
+      // limit: on a busy night the board keeps the tickets that have waited
+      // longest and flags that newer ones were left off.
       const [active, recent] = await Promise.all([
         base()
           .in("status", [...opts.statuses])
           .gte("updated_at", opts.activeSince)
-          .order("created_at", { ascending: false })
-          .order("id", { ascending: false })
-          .range(0, limit - 1),
+          .order("created_at", { ascending: true })
+          .order("id", { ascending: true })
+          .range(0, limit),
         base()
           .gte("updated_at", opts.updatedSince)
           .order("created_at", { ascending: false })
           .order("id", { ascending: false })
           .range(0, limit - 1),
       ]);
-      const rows = unwrap(active) as Row[];
+      const activeRows = unwrap(active) as Row[];
+      const overflow = activeRows.length > limit;
+      const rows = activeRows.slice(0, limit);
       const seen = new Set(rows.map((r) => r.id as string));
+      const statuses = new Set<string>(opts.statuses);
       for (const r of unwrap(recent) as Row[]) {
-        if (!seen.has(r.id as string)) rows.push(r);
+        // An active ticket is the active read's call: one it cut off past the
+        // limit must not come back through the recent read.
+        const isActive =
+          statuses.has(r.status as string) &&
+          Date.parse(String(r.updated_at)) >= Date.parse(opts.activeSince);
+        if (!seen.has(r.id as string) && !isActive) rows.push(r);
       }
       rows.sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
-      return readOrderRows(rows);
+      return { orders: await readOrderRows(rows), overflow };
     },
 
     async listOrderHistory(tenantId, locationId, opts) {
@@ -4139,6 +4149,12 @@ export function createSupabaseDriver(config: SupabaseDriverConfig): PosDriver {
             .limit(limit),
         ) as Row[]
       ).map(mapDelivery);
+    },
+
+    async listDeliveriesForOrders(orderIds) {
+      if (orderIds.length === 0) return [];
+      // One read per 100 orders (chunked to keep the URL short), not one per order.
+      return (await selectIn("deliveries", "order_id", [...new Set(orderIds)])).map(mapDelivery);
     },
 
     async getDeliveryForOrder(orderId) {

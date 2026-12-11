@@ -13,6 +13,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import dynamic from "next/dynamic";
 import { ShoppingCart } from "lucide-react";
 import { buildLine } from "@/lib/build-line";
 import { cn } from "@/lib/utils";
@@ -44,7 +45,6 @@ import type { QueuedStaff } from "@/lib/offline/queue";
 import { syncedOrderMessage } from "@/lib/offline/sync";
 import { OfflineQueuePanel } from "./offline-queue-panel";
 import { MenuBrowse } from "./menu-browse";
-import { StaffSwitch } from "./staff-switch";
 import { CartPanel } from "./cart-panel";
 import { PizzaBuilder } from "./pizza-builder";
 import { StatusBar } from "./status-bar";
@@ -53,8 +53,32 @@ import {
   type PlacedOrderSummary,
 } from "./order-confirmation";
 import { OpenOrdersPanel, useOpenOrders } from "./open-orders";
-import { PaymentScreen } from "./payment-screen";
-import { GiftCardsDialog } from "./gift-cards-dialog";
+
+// Dialogs the till opens on demand load as their own chunks (audit P2-8), so
+// they stay out of /terminal's first load. Each is prefetched once the till is
+// idle (see the effect in TerminalClient), so opening one has no visible delay.
+const loadPaymentScreen = () => import("./payment-screen").then((m) => m.PaymentScreen);
+const loadGiftCardsDialog = () =>
+  import("./gift-cards-dialog").then((m) => m.GiftCardsDialog);
+const loadStaffSwitch = () => import("./staff-switch").then((m) => m.StaffSwitch);
+const PaymentScreen = dynamic(loadPaymentScreen, { ssr: false });
+const GiftCardsDialog = dynamic(loadGiftCardsDialog, { ssr: false });
+const StaffSwitch = dynamic(loadStaffSwitch, { ssr: false });
+
+/** Warm the dialog chunks after first paint, when the browser is idle. */
+function prefetchDialogs(): () => void {
+  const run = () => {
+    void loadPaymentScreen().catch(() => {});
+    void loadGiftCardsDialog().catch(() => {});
+    void loadStaffSwitch().catch(() => {});
+  };
+  if (typeof window.requestIdleCallback === "function") {
+    const id = window.requestIdleCallback(run, { timeout: 3000 });
+    return () => window.cancelIdleCallback(id);
+  }
+  const t = window.setTimeout(run, 1500);
+  return () => window.clearTimeout(t);
+}
 
 function newUuid(): string {
   if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
@@ -128,6 +152,7 @@ export function TerminalClient({
   const [showQueue, setShowQueue] = useState(false);
   const [showOpenOrders, setShowOpenOrders] = useState(false);
   const [showGiftCards, setShowGiftCards] = useState(false);
+  useEffect(() => prefetchDialogs(), []);
   const queuedStaff: QueuedStaff | null = activeStaff
     ? {
         id: activeStaff.id,
