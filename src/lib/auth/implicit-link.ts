@@ -12,8 +12,9 @@
  * a link carrying the attacker's own session). So when this browser is already
  * signed in, the fragment's user (its access token's `sub`, read but NOT
  * trusted) must match the current user, or we refuse to replace the session
- * (/login?error=link_other_account). Same user, or no session: setSession
- * verifies the tokens as before.
+ * (/login?error=link_other_account). A signed-in browser never calls
+ * setSession at all (see completeImplicitSignIn); only with no session does
+ * setSession run and verify the tokens.
  *
  * Already signed in and the link is used/expired (or carries no tokens): just
  * continue to the safe `redirect`, mirroring /auth/callback.
@@ -21,6 +22,7 @@
  * Pure apart from the injected `setSession` / `getCurrentUserId`; safe in the
  * browser.
  */
+import { isAuthSessionMissingError } from "@supabase/supabase-js";
 import { safeRedirectPath } from "./safe-redirect";
 
 export type ImplicitFragment =
@@ -60,6 +62,20 @@ export function jwtSubject(token: string): string | null {
   }
 }
 
+/**
+ * The current user's id from a `supabase.auth.getUser()` result. getUser()
+ * reports failures as `{ error }` instead of throwing: no session is null, but
+ * any other error (network, auth server) throws so completeImplicitSignIn
+ * fails closed instead of treating "unknown" as "signed out".
+ */
+export function currentUserIdFromGetUser(res: {
+  data: { user: { id: string } | null };
+  error: unknown;
+}): string | null {
+  if (res.error && !isAuthSessionMissingError(res.error)) throw res.error;
+  return res.data.user?.id ?? null;
+}
+
 export async function completeImplicitSignIn(input: {
   hash: string;
   redirect: string | null;
@@ -95,12 +111,19 @@ export async function completeImplicitSignIn(input: {
   }
 
   if (currentUserId) {
+    // Signed in already: NEVER call setSession. The fragment's sub is
+    // unverified, and auth-js refreshes an exp-less (forged) access token with
+    // the fragment's refresh_token without checking the sub, which would save
+    // an attacker's session over this one. A matching sub just means the
+    // user is already where the link would put them.
     const linkUser = jwtSubject(frag.accessToken);
-    // Unreadable token: it's a bad link, so keep the current session as-is.
-    if (!linkUser) return { ok: true, to: dest };
-    if (linkUser !== currentUserId) return failed("link_other_account");
+    if (linkUser && linkUser !== currentUserId) {
+      return failed("link_other_account");
+    }
+    return { ok: true, to: dest };
   }
 
+  // Nobody is signed in: setSession verifies the tokens.
   try {
     const { error } = await input.setSession({
       access_token: frag.accessToken,

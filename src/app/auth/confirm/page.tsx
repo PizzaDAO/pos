@@ -7,7 +7,10 @@
  */
 import { useEffect, useState } from "react";
 import { getBrowserSupabase } from "@/lib/auth/supabase-browser";
-import { completeImplicitSignIn } from "@/lib/auth/implicit-link";
+import {
+  completeImplicitSignIn,
+  currentUserIdFromGetUser,
+} from "@/lib/auth/implicit-link";
 
 export default function AuthConfirmPage() {
   const [failed, setFailed] = useState(false);
@@ -23,11 +26,10 @@ export default function AuthConfirmPage() {
       setSession: async (t) =>
         supabase ? supabase.auth.setSession(t) : { error: "not configured" },
       // Verified with the auth server, so a stale cookie isn't "signed in".
-      getCurrentUserId: async () => {
-        if (!supabase) return null;
-        const { data } = await supabase.auth.getUser();
-        return data.user?.id ?? null;
-      },
+      getCurrentUserId: async () =>
+        supabase
+          ? currentUserIdFromGetUser(await supabase.auth.getUser())
+          : null,
     }).then((r) => {
       if (!r.ok) setFailed(true);
       // replace(): keep the tokens out of the back-button history.

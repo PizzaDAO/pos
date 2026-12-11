@@ -4,7 +4,12 @@
  * or expired link.
  */
 import { describe, expect, it, vi } from "vitest";
-import { completeImplicitSignIn, jwtSubject } from "./implicit-link";
+import { AuthApiError, AuthSessionMissingError } from "@supabase/supabase-js";
+import {
+  completeImplicitSignIn,
+  currentUserIdFromGetUser,
+  jwtSubject,
+} from "./implicit-link";
 
 const ORIGIN = "https://pos.example";
 const CLAIM = "/signup/claim?token=abc";
@@ -74,13 +79,27 @@ describe("completeImplicitSignIn: login CSRF guard", () => {
     expect(to.searchParams.get("redirect")).toBe(CLAIM);
   });
 
-  it("same user already signed in: proceeds (setSession verifies)", async () => {
+  it("same user already signed in: keeps the session, never calls setSession", async () => {
     const { result, setSession } = run({
       hash: tokensHash("user-a"),
       currentUserId: async () => "user-a",
     });
     const r = await result;
-    expect(setSession).toHaveBeenCalledOnce();
+    expect(setSession).not.toHaveBeenCalled();
+    expect(r).toEqual({ ok: true, to: CLAIM });
+  });
+
+  it("forged exp-less token with the victim's sub + attacker refresh token: never reaches setSession", async () => {
+    // auth-js treats an exp-less access token as expired and refreshes with
+    // the attacker's refresh_token, saving the attacker's session. The
+    // fragment's sub is untrusted, so a signed-in browser never calls it.
+    const forged = token("victim"); // no exp claim
+    const { result, setSession } = run({
+      hash: `#access_token=${forged}&refresh_token=attacker-rt&type=magiclink`,
+      currentUserId: async () => "victim",
+    });
+    const r = await result;
+    expect(setSession).not.toHaveBeenCalled();
     expect(r).toEqual({ ok: true, to: CLAIM });
   });
 
@@ -165,5 +184,44 @@ describe("completeImplicitSignIn: already signed in, bad link", () => {
       },
     });
     expect((await result).ok).toBe(false);
+  });
+});
+
+describe("currentUserIdFromGetUser (confirm page wiring)", () => {
+  const upstream = () => new AuthApiError("upstream down", 500, undefined);
+
+  it("returns the signed-in user's id", () => {
+    expect(
+      currentUserIdFromGetUser({ data: { user: { id: "u1" } }, error: null }),
+    ).toBe("u1");
+  });
+
+  it("no session is null, not an error", () => {
+    expect(
+      currentUserIdFromGetUser({
+        data: { user: null },
+        error: new AuthSessionMissingError(),
+      }),
+    ).toBeNull();
+  });
+
+  it("any other error throws, so the caller fails closed", () => {
+    expect(() =>
+      currentUserIdFromGetUser({ data: { user: null }, error: upstream() }),
+    ).toThrow("upstream down");
+  });
+
+  it("a getUser error makes the confirm flow fail closed", async () => {
+    const setSession = vi.fn();
+    const r = await completeImplicitSignIn({
+      hash: tokensHash("attacker"),
+      redirect: CLAIM,
+      origin: ORIGIN,
+      setSession,
+      getCurrentUserId: async () =>
+        currentUserIdFromGetUser({ data: { user: null }, error: upstream() }),
+    });
+    expect(setSession).not.toHaveBeenCalled();
+    expect(r.ok).toBe(false);
   });
 });
