@@ -157,7 +157,7 @@ export function MenuManager({ tenantId, locationId }: Props) {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Button
-            size="sm"
+            size="sm" className="h-11"
             variant="outline"
             disabled={busy}
             onClick={() => setImporting(true)}
@@ -218,13 +218,14 @@ function AddCategory({
   return (
     <div className="flex gap-2">
       <input
-        className="rounded-md border bg-background px-2 py-1.5 text-sm"
+        className="rounded-md border bg-background h-11 px-2 text-sm"
+        aria-label="New category name"
         placeholder="New category"
         value={name}
         onChange={(e) => setName(e.target.value)}
       />
       <Button
-        size="sm"
+        size="sm" className="h-11"
         disabled={disabled || !name.trim()}
         onClick={() => {
           onAdd(name.trim());
@@ -283,12 +284,13 @@ function CategoryCard({
         {editing ? (
           <div className="flex flex-1 items-center gap-2">
             <input
-              className="rounded-md border bg-background px-2 py-1 text-sm"
+              aria-label={`Category name`}
+              className="rounded-md border bg-background h-11 px-2 text-sm"
               value={name}
               onChange={(e) => setName(e.target.value)}
             />
             <Button
-              size="sm"
+              size="sm" className="h-11"
               disabled={busy}
               onClick={async () => {
                 await onMutate({
@@ -362,13 +364,14 @@ function AddItem({
   return (
     <div className="flex gap-2">
       <input
-        className="rounded-md border bg-background px-2 py-1.5 text-sm"
+        className="rounded-md border bg-background h-11 px-2 text-sm"
+        aria-label="New item name"
         placeholder="New item"
         value={name}
         onChange={(e) => setName(e.target.value)}
       />
       <Button
-        size="sm"
+        size="sm" className="h-11"
         variant="outline"
         disabled={busy || !name.trim()}
         onClick={async () => {
@@ -421,7 +424,7 @@ function ItemRow({
         <div className="flex gap-1">
           <Button
             variant={eightySixed ? "outline" : "ghost"}
-            size="sm"
+            size="sm" className="h-11"
             disabled={busy}
             onClick={() =>
               eightySixed
@@ -490,7 +493,8 @@ function ItemEditor({
         <label className="flex items-center gap-2">
           Station
           <select
-            className="rounded-md border bg-background px-2 py-1"
+            aria-label="Station"
+            className="rounded-md border bg-background h-11 px-2"
             value={item.station}
             disabled={busy}
             onChange={(e) =>
@@ -524,7 +528,9 @@ function ItemEditor({
                 </span>
                 <span className="text-xs text-muted-foreground">| this location:</span>
                 <input
-                  className="w-24 rounded-md border bg-background px-2 py-1"
+                  className="w-24 rounded-md border bg-background h-11 px-2"
+                  aria-label={`${size.name} price at this location`}
+                  inputMode="decimal"
                   placeholder={(size.price_cents / 100).toFixed(2)}
                   defaultValue={
                     sov?.price_cents != null ? (sov.price_cents / 100).toFixed(2) : ""
@@ -546,7 +552,7 @@ function ItemEditor({
                 {sov?.price_cents != null && (
                   <Button
                     variant="ghost"
-                    size="sm"
+                    size="sm" className="h-11"
                     disabled={busy}
                     onClick={() => onClearOverride("size", size.id)}
                   >
@@ -583,19 +589,22 @@ function AddSize({
   return (
     <div className="flex flex-wrap items-center gap-2">
       <input
-        className="w-32 rounded-md border bg-background px-2 py-1"
+        className="w-32 rounded-md border bg-background h-11 px-2"
+        aria-label="New size name"
         placeholder="Size name"
         value={name}
         onChange={(e) => setName(e.target.value)}
       />
       <input
-        className="w-24 rounded-md border bg-background px-2 py-1"
+        className="w-24 rounded-md border bg-background h-11 px-2"
+        aria-label="New size price"
         placeholder="9.99"
+        inputMode="decimal"
         value={price}
         onChange={(e) => setPrice(e.target.value)}
       />
       <Button
-        size="sm"
+        size="sm" className="h-11"
         variant="outline"
         disabled={busy || !name.trim() || !price.trim()}
         onClick={async () => {
@@ -687,7 +696,9 @@ function ModifierGroupsSection({
                   </span>
                   <span className="text-xs text-muted-foreground">| here:</span>
                   <input
-                    className="w-24 rounded-md border bg-background px-2 py-1"
+                    className="w-24 rounded-md border bg-background h-11 px-2"
+                    aria-label={`${mod.name} price at this location`}
+                    inputMode="decimal"
                     placeholder={(mod.price_cents / 100).toFixed(2)}
                     defaultValue={mov?.price_cents != null ? (mov.price_cents / 100).toFixed(2) : ""}
                     disabled={busy}
@@ -702,7 +713,7 @@ function ModifierGroupsSection({
                   />
                   <Button
                     variant={off ? "outline" : "ghost"}
-                    size="sm"
+                    size="sm" className="h-11"
                     disabled={busy}
                     onClick={() =>
                       off
@@ -744,7 +755,8 @@ function AddModifierGroup({
   return (
     <div className="flex items-center gap-2">
       <input
-        className="rounded-md border bg-background px-2 py-1.5 text-sm"
+        className="rounded-md border bg-background h-11 px-2 text-sm"
+        aria-label="New modifier group name"
         placeholder="New group"
         value={name}
         onChange={(e) => setName(e.target.value)}
@@ -754,7 +766,7 @@ function AddModifierGroup({
         ½&½
       </label>
       <Button
-        size="sm"
+        size="sm" className="h-11"
         disabled={busy || !name.trim()}
         onClick={() => {
           onAdd(name.trim(), half);
@@ -782,19 +794,22 @@ function AddModifier({
   return (
     <div className="flex flex-wrap items-center gap-2">
       <input
-        className="w-36 rounded-md border bg-background px-2 py-1"
+        className="w-36 rounded-md border bg-background h-11 px-2"
+        aria-label="New modifier name"
         placeholder="Modifier name"
         value={name}
         onChange={(e) => setName(e.target.value)}
       />
       <input
-        className="w-24 rounded-md border bg-background px-2 py-1"
+        className="w-24 rounded-md border bg-background h-11 px-2"
+        aria-label="New modifier price"
         placeholder="1.50"
+        inputMode="decimal"
         value={price}
         onChange={(e) => setPrice(e.target.value)}
       />
       <Button
-        size="sm"
+        size="sm" className="h-11"
         variant="outline"
         disabled={busy || !name.trim()}
         onClick={async () => {

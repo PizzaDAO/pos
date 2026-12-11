@@ -36,7 +36,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 import { formatMoney } from "@/lib/pricing";
-import { isFullyRefunded, refundAvailability } from "@/lib/payments/refund-state";
+import { isFullyRefunded, refundAvailability, refundDisabledReason } from "@/lib/payments/refund-state";
 import { UNPAYABLE_ORDER_STATUSES } from "@/lib/giftcards/order-math";
 import { planCashTender } from "@/lib/payments/cash-tender";
 import { quickCashNotes } from "@/lib/till/quick-cash";
@@ -136,6 +136,7 @@ export function PaymentScreen({
     payments: checkout.payments,
     balanceCents: balance,
   });
+  const refundReason = refundDisabledReason(refundState, holdsMoney);
   const [adjustError, setAdjustError] = useState<string | null>(null);
 
   /**
@@ -690,21 +691,21 @@ export function PaymentScreen({
               <div className="rounded-md border p-3" data-testid="adjust-panel">
                 <div className="mb-2 text-sm font-medium">Adjust order</div>
                 <div
-                  className={cn("grid gap-2", refundState === "hidden" ? "grid-cols-2" : "grid-cols-3")}
+                  className="grid grid-cols-3 gap-2"
                 >
-                  {refundState !== "hidden" && (
-                    <Button
-                      variant="outline"
-                      className={cn(
-                        "h-11 px-2",
-                        refundState === "enabled" && "border-destructive text-destructive",
-                      )}
-                      disabled={checkout.loading || refundState !== "enabled"}
-                      onClick={() => setAdjustMode("refund")}
-                    >
-                      <RotateCcw className="mr-1 h-3.5 w-3.5" /> Refund
-                    </Button>
-                  )}
+                  <Button
+                    variant="outline"
+                    className={cn(
+                      "h-11 px-2",
+                      refundState === "enabled" && "border-destructive text-destructive",
+                    )}
+                    disabled={checkout.loading || refundState !== "enabled"}
+                    title={refundReason ?? undefined}
+                    aria-describedby={refundReason ? "refund-reason" : undefined}
+                    onClick={() => setAdjustMode("refund")}
+                  >
+                    <RotateCcw className="mr-1 h-3.5 w-3.5" /> Refund
+                  </Button>
                   <Button
                     variant="outline"
                     className="h-11 px-2"
@@ -722,10 +723,9 @@ export function PaymentScreen({
                     <Percent className="mr-1 h-3.5 w-3.5" /> Comp
                   </Button>
                 </div>
-                {refundState === "hidden" && holdsMoney && (
-                  <p className="mt-2 text-xs text-muted-foreground" data-testid="refund-unpaid-hint">
-                    Refund opens once the order is paid in full. To give back a part payment, void
-                    the order.
+                {refundReason && (
+                  <p id="refund-reason" className="mt-2 text-xs text-muted-foreground" data-testid="refund-unpaid-hint">
+                    {refundReason}
                   </p>
                 )}
                 {adjustError && (

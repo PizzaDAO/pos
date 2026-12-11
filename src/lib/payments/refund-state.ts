@@ -176,3 +176,20 @@ export function refundAvailability(input: {
   );
   return holds ? "enabled" : "disabled";
 }
+
+/**
+ * Why the Refund button is disabled (shown as its title and visible hint), or
+ * null when it is enabled. `hidden` means the order still owes money.
+ */
+export function refundDisabledReason(
+  state: "hidden" | "enabled" | "disabled",
+  holdsMoney: boolean,
+): string | null {
+  if (state === "enabled") return null;
+  if (state === "hidden") {
+    return holdsMoney
+      ? "Refund opens once the order is paid in full. To give back a part payment, void the order."
+      : "Refund opens once the order is paid in full.";
+  }
+  return "Nothing left to refund on this order.";
+}
