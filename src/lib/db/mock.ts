@@ -142,6 +142,7 @@ import {
   users as seedUsers,
 } from "./seed-data";
 import { buildStarterMenu } from "@/lib/saas/menu-template";
+import { isPlatformBlocked } from "@/lib/saas/tenant-status";
 import type { ImportChanges } from "@/lib/menu-import/apply";
 import type { MenuSnapshot } from "@/lib/menu-import/types";
 import { seedKitchenOrders } from "./kds-seed";
@@ -213,6 +214,8 @@ const platformAdmins: PlatformAdmin[] = seedPlatformAdmins.map((a) => ({
 }));
 /** Tenant memberships (user ↔ tenant ↔ role) — drives session role gating. */
 const memberships: Membership[] = seedMemberships.map((m) => ({ ...m }));
+/** Ownerless tenants waiting for this email to claim them (audit P1-10). */
+const pendingOwners = new Map<string, string>();
 /** Subscriptions keyed by tenant id (one per tenant). */
 const subscriptions = new Map<string, Subscription>();
 /** Open billing Checkout Session per tenant (billing_checkout_sessions). */
@@ -715,7 +718,7 @@ export const mockDriver: PosDriver = {
 
   async createTenant(
     input: CreateTenantInput,
-  ): Promise<{ tenant: Tenant; owner: User }> {
+  ): Promise<{ tenant: Tenant; owner: User | null }> {
     const now = nowIso();
     const slug = uniqueSlug(
       input.businessName,
@@ -731,13 +734,25 @@ export const mockDriver: PosDriver = {
     };
     tenants.push(tenant);
 
-    // Model the owner as a User + an owner Membership (so Phase 7/Supabase can
-    // make auth real). Reuse an existing user row if the email already exists.
+    // Model the owner as a User + an owner Membership. An EXISTING user is
+    // never attached (audit P1-10): the tenant stays ownerless until that
+    // user claims it through the emailed link.
     const email = input.ownerEmail.trim().toLowerCase();
-    let owner = [...usersById.values()].find((u) => u.email === email);
-    if (!owner) {
+    const existingUser = [...usersById.values()].some(
+      (u) => u.email.toLowerCase() === email,
+    );
+    let owner: User | null = null;
+    if (existingUser) pendingOwners.set(tenant.id, email);
+    if (!existingUser) {
       owner = { id: genId("user"), email, created_at: now };
       usersById.set(owner.id, owner);
+      memberships.push({
+        id: genId("membership"),
+        user_id: owner.id,
+        tenant_id: tenant.id,
+        role: "owner",
+        created_at: now,
+      });
     }
 
     // Initialise onboarding at the first step.
@@ -750,7 +765,52 @@ export const mockDriver: PosDriver = {
       updated_at: now,
     });
 
-    return { tenant: { ...tenant }, owner: { ...owner } };
+    return { tenant: { ...tenant }, owner: owner ? { ...owner } : null };
+  },
+
+  async claimTenantOwner(tenantId, userId) {
+    if (!tenants.some((t) => t.id === tenantId)) return "not_found";
+    const owners = memberships.filter(
+      (m) => m.tenant_id === tenantId && m.role === "owner",
+    );
+    if (owners.length > 0) {
+      if (!owners.some((m) => m.user_id === userId)) return "already_owned";
+    } else {
+      memberships.push({
+        id: genId("membership"),
+        user_id: userId,
+        tenant_id: tenantId,
+        role: "owner",
+        created_at: nowIso(),
+      });
+    }
+    pendingOwners.delete(tenantId);
+    return "claimed";
+  },
+
+  async getPendingOwnerEmail(tenantId) {
+    return pendingOwners.get(tenantId) ?? null;
+  },
+
+  async listPendingOwnerClaims(email) {
+    const want = email.trim().toLowerCase();
+    return tenants
+      .filter((t) => pendingOwners.get(t.id) === want)
+      .sort((a, b) => b.created_at.localeCompare(a.created_at))
+      .slice(0, 10)
+      .map((t) => ({ ...t }));
+  },
+
+  async cancelStaleOwnerlessTenants(createdBefore) {
+    const out: string[] = [];
+    for (const t of tenants) {
+      if (!pendingOwners.has(t.id) || t.status === "cancelled") continue;
+      if (t.created_at >= createdBefore) continue;
+      if (onboardingState.get(t.id)?.live) continue;
+      t.status = "cancelled";
+      out.push(t.id);
+    }
+    return out;
   },
 
   async setTenantStatus(
@@ -1075,7 +1135,8 @@ export const mockDriver: PosDriver = {
     locationSlug: string,
   ): Promise<Location | null> {
     const tenant = tenants.find((t) => t.slug === tenantSlug);
-    if (!tenant) return null;
+    // A platform-suspended/cancelled tenant has no storefront (audit P1-8).
+    if (!tenant || isPlatformBlocked(tenant)) return null;
     const loc = locations.find(
       (l) => l.tenant_id === tenant.id && l.slug === locationSlug,
     );
@@ -1083,7 +1144,13 @@ export const mockDriver: PosDriver = {
   },
 
   async listLocationsBySlug(slug: string): Promise<Location[]> {
-    return locations.filter((l) => l.slug === slug).map((l) => ({ ...l }));
+    return locations
+      .filter(
+        (l) =>
+          l.slug === slug &&
+          !isPlatformBlocked(tenants.find((t) => t.id === l.tenant_id)),
+      )
+      .map((l) => ({ ...l }));
   },
 
   async getMenu(tenantId, locationId, opts): Promise<Menu> {

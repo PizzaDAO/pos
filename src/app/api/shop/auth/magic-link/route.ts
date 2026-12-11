@@ -24,7 +24,7 @@ import {
   getServerSupabase,
   isSupabaseAuthConfigured,
 } from "@/lib/auth/supabase-server";
-import { enforceRateLimit, isEmail, readJsonBody } from "@/lib/security";
+import { enforceSharedRateLimit, isEmail, readJsonBody } from "@/lib/security";
 
 export const runtime = "nodejs";
 
@@ -59,7 +59,9 @@ export async function POST(request: Request) {
 
   // Rate-limit magic-link sends per IP and per target email to blunt
   // email-bombing / enumeration. (Auth bucket: strict.)
-  const limited = enforceRateLimit(request, "auth", { keys: [body.email] });
+  const limited = await enforceSharedRateLimit(request, "auth", {
+    keys: [body.email],
+  });
   if (limited) return limited;
 
   const resolved = await resolveStorefrontLocation({

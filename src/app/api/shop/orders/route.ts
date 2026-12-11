@@ -19,6 +19,9 @@
  * Idempotent on the client order UUID (the client keeps ONE id per checkout, so
  * retries reuse the same order): an existing `awaiting_payment`/paid order is
  * returned unchanged; an `abandoned` one is 409 and the client mints a new id.
+ * Only an online order of the same storefront location replays, and only as
+ * its public projection (audit 2026-11-18 pos P2-9). The body is size-capped,
+ * the id must be a UUID and free text is typed and bounded (P2-10).
  * No env vars required — payments + delivery providers run simulated with none.
  */
 import { NextResponse } from "next/server";
@@ -31,7 +34,13 @@ import {
 } from "@/lib/db";
 import { computeOrderTotals } from "@/lib/pricing";
 import { RepriceError, repriceItems } from "@/lib/shop/reprice";
-import { enforceRateLimit, isMoneyCents } from "@/lib/security";
+import {
+  enforceSharedRateLimit,
+  isMoneyCents,
+  isUuid,
+  readJsonBody,
+} from "@/lib/security";
+import { isStorefrontOrder, toPublicShopOrder } from "@/lib/shop/public-order";
 import { ensureCustomer } from "@/lib/shop/auth";
 import { resolveStorefrontLocation } from "@/lib/shop/resolve-location";
 import {
@@ -114,20 +123,55 @@ function cleanText(v: unknown, max: number): string | null {
   return typeof v === "string" && v.trim() ? v.trim().slice(0, max) : null;
 }
 
+/** Intake caps (audit 2026-11-18 pos P2-10): printed on KDS tickets. */
+const MAX_ORDER_BODY_BYTES = 64 * 1024;
+const MAX_CART_LINES = 100;
+const MAX_NOTES = 500;
+const MAX_DELIVERY_NOTES = 500;
+
+/** Absent, null, or a string: anything else is a malformed payload. */
+function optionalString(v: unknown): boolean {
+  return v === undefined || v === null || typeof v === "string";
+}
+
 export async function POST(request: Request) {
   // Unauthenticated intake: rate-limit per IP to blunt order-spam.
-  const limited = enforceRateLimit(request, "orders");
+  const limited = await enforceSharedRateLimit(request, "orders");
   if (limited) return limited;
 
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
+  // Size-capped parse (413 for an oversized body; audit P2-10).
+  const parsed = await readJsonBody(request, MAX_ORDER_BODY_BYTES);
+  if (!parsed.ok) {
+    return NextResponse.json(
+      { error: parsed.error },
+      { status: parsed.status },
+    );
   }
+  const body = parsed.body;
   if (!isValid(body)) {
     return NextResponse.json(
       { error: "Malformed order payload." },
+      { status: 422 },
+    );
+  }
+  // The id is the idempotency key and a uuid column: check it before any read.
+  if (!isUuid(body.id)) {
+    return NextResponse.json({ error: "Invalid order id." }, { status: 400 });
+  }
+  if (
+    !optionalString(body.notes) ||
+    !optionalString(body.deliveryNotes) ||
+    !optionalString(body.customer.name) ||
+    !optionalString(body.customer.phone)
+  ) {
+    return NextResponse.json(
+      { error: "Malformed order payload." },
+      { status: 400 },
+    );
+  }
+  if (body.items.length > MAX_CART_LINES) {
+    return NextResponse.json(
+      { error: `An order can have at most ${MAX_CART_LINES} lines.` },
       { status: 422 },
     );
   }
@@ -149,28 +193,6 @@ export async function POST(request: Request) {
 
   const driver = getPosDriver();
 
-  // Idempotency: if this order id was already placed, return it unchanged.
-  const existing = await driver.getOrder(body.id);
-  if (existing) {
-    // A marketplace order is never visible to the storefront.
-    if (existing.channel === "marketplace") {
-      return NextResponse.json({ error: "Order not found." }, { status: 404 });
-    }
-    // An abandoned checkout can never be revived: the client must start again
-    // with a fresh order id.
-    if (existing.status === "abandoned") {
-      return NextResponse.json(
-        {
-          error: "This checkout expired. Please start again.",
-          code: "checkout_abandoned",
-        },
-        { status: 409 },
-      );
-    }
-    const delivery = await driver.getDeliveryForOrder(existing.id);
-    return NextResponse.json({ order: existing, delivery }, { status: 200 });
-  }
-
   // The tenant is derived from the resolved location — never the client.
   const resolved = await resolveStorefrontLocation({
     tenantSlug: body.tenantSlug,
@@ -185,6 +207,32 @@ export async function POST(request: Request) {
   const location = resolved.location;
   const tenantId = location.tenant_id;
   const locationId = location.id;
+
+  // Idempotency: if this order id was already placed, return it unchanged —
+  // but only an ONLINE order of THIS storefront location, and only its public
+  // projection. An in-store or marketplace order (staff_id, cashier notes) or
+  // another store's order is "not found" (audit 2026-11-18 pos P2-9, repro R2).
+  const existing = await driver.getOrder(body.id);
+  if (existing) {
+    if (!isStorefrontOrder(existing) || existing.location_id !== locationId) {
+      return NextResponse.json({ error: "Order not found." }, { status: 404 });
+    }
+    // An abandoned checkout can never be revived: the client must start again
+    // with a fresh order id.
+    if (existing.status === "abandoned") {
+      return NextResponse.json(
+        {
+          error: "This checkout expired. Please start again.",
+          code: "checkout_abandoned",
+        },
+        { status: 409 },
+      );
+    }
+    return NextResponse.json(
+      { order: toPublicShopOrder(existing), delivery: null },
+      { status: 200 },
+    );
+  }
 
   // Training on a live database: no online rail could take real money here, so
   // refuse before an unpayable order is created (audit H3).
@@ -404,7 +452,8 @@ export async function POST(request: Request) {
           eta_minutes: etaMinutes,
           ...(quoteExpiresAt ? { quote_expires_at: quoteExpiresAt } : {}),
           delivery_fee_cents: deliveryFeeCents,
-          delivery_notes: body.deliveryNotes,
+          delivery_notes:
+            cleanText(body.deliveryNotes, MAX_DELIVERY_NOTES) ?? undefined,
         }
       : {}),
   };
@@ -419,7 +468,7 @@ export async function POST(request: Request) {
     items: activeItems,
     discount_cents: 0,
     totals,
-    notes: body.notes?.trim() ? body.notes.trim() : null,
+    notes: cleanText(body.notes, MAX_NOTES),
     // Unpaid until a tender settles: off the KDS, no depletion, no dispatch.
     status: "awaiting_payment",
     customer_id: customer.id,
@@ -433,7 +482,7 @@ export async function POST(request: Request) {
   // Don't echo the stored customer record (name/phone/verified) back to
   // whoever typed this email — only the id the client needs.
   return NextResponse.json(
-    { order, customer: { id: customer.id }, delivery },
+    { order: toPublicShopOrder(order), customer: { id: customer.id }, delivery },
     { status: 201 },
   );
 }

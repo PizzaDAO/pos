@@ -36,7 +36,7 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 import { getPosDriver, type MembershipRole, type Staff } from "@/lib/db";
-import { clientIp, recordAudit } from "@/lib/security";
+import { clientIp, enforceSharedRateLimit, recordAudit } from "@/lib/security";
 import { readCookie } from "./active-staff";
 import { matchStaffPin } from "./pin";
 import type { SessionUser } from "./session";
@@ -271,4 +271,18 @@ export async function attemptStaffPin(input: {
     // First proven PIN on this browser: give it its own device budget.
     newDeviceCookie: deviceId ? null : mintDeviceCookie(),
   };
+}
+
+/**
+ * HTTP rate limit for PIN entry (terminal switch, back-office unlock): the
+ * strict `pin` budget per IP + device, so a shop's tills behind one router
+ * don't 429 each other at lunch, plus a looser per-IP `pinIp` ceiling so new
+ * device cookies can't multiply an attacker's budget. Both count every try.
+ */
+export async function enforcePinRateLimit(request: Request) {
+  const [perDevice, perIp] = await Promise.all([
+    enforceSharedRateLimit(request, "pin", { ipScope: readDeviceId(request) }),
+    enforceSharedRateLimit(request, "pinIp"),
+  ]);
+  return perDevice ?? perIp;
 }

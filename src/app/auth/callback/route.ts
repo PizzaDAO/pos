@@ -10,7 +10,7 @@ import { NextResponse } from "next/server";
 import { getServerSupabase } from "@/lib/auth/supabase-server";
 import { getPosDriver } from "@/lib/db";
 import { recordAudit } from "@/lib/security";
-import { safeRedirectPath } from "@/lib/auth/safe-redirect";
+import { isSafeRedirectPath, safeRedirectPath } from "@/lib/auth/safe-redirect";
 
 export const runtime = "nodejs";
 
@@ -23,8 +23,30 @@ export async function GET(request: Request) {
   if (supabase && code) {
     const { error } = await supabase.auth.exchangeCodeForSession(code);
     if (error) {
+      // Already signed in on this device (e.g. a second click on a used
+      // link): just continue to where the link was going (review P1-a).
+      let signedIn = false;
+      try {
+        signedIn = Boolean((await supabase.auth.getUser()).data?.user);
+      } catch {
+        signedIn = false;
+      }
+      if (signedIn) {
+        return NextResponse.redirect(
+          new URL(
+            safeRedirectPath(redirectTo, "/admin", url.origin),
+            url.origin,
+          ),
+        );
+      }
+      // Keep the destination: a link opened in another browser (no PKCE
+      // verifier cookie) fails here, and a fresh sign-in on this device must
+      // still land where the link pointed (e.g. the signup owner claim).
       const dest = new URL("/login", url.origin);
       dest.searchParams.set("error", "link_invalid");
+      if (isSafeRedirectPath(redirectTo, url.origin)) {
+        dest.searchParams.set("redirect", redirectTo);
+      }
       return NextResponse.redirect(dest);
     }
 
