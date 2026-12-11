@@ -1513,9 +1513,13 @@ export interface PosDriver {
 
   /**
    * The deliveries for many orders in one read (the KDS board), in no
-   * particular order. Orders with no delivery are absent.
+   * particular order, scoped to `tenantId`. Orders with no delivery (or
+   * another tenant's) are absent.
    */
-  listDeliveriesForOrders(orderIds: readonly string[]): Promise<DeliveryRecord[]>;
+  listDeliveriesForOrders(
+    tenantId: string,
+    orderIds: readonly string[],
+  ): Promise<DeliveryRecord[]>;
 
   /** Fetch a single delivery by id, or null. */
   getDelivery(id: string): Promise<DeliveryRecord | null>;

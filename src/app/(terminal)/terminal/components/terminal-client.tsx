@@ -61,6 +61,9 @@ const loadPaymentScreen = () => import("./payment-screen").then((m) => m.Payment
 const loadGiftCardsDialog = () =>
   import("./gift-cards-dialog").then((m) => m.GiftCardsDialog);
 const loadStaffSwitch = () => import("./staff-switch").then((m) => m.StaffSwitch);
+// The payment screen loads this one on demand too (refund / void / comp);
+// warming the same module here means the first Adjust tap doesn't flash.
+const loadAdjustOrderDialog = () => import("./adjust-order-dialog");
 const PaymentScreen = dynamic(loadPaymentScreen, { ssr: false });
 const GiftCardsDialog = dynamic(loadGiftCardsDialog, { ssr: false });
 const StaffSwitch = dynamic(loadStaffSwitch, { ssr: false });
@@ -71,6 +74,7 @@ function prefetchDialogs(): () => void {
     void loadPaymentScreen().catch(() => {});
     void loadGiftCardsDialog().catch(() => {});
     void loadStaffSwitch().catch(() => {});
+    void loadAdjustOrderDialog().catch(() => {});
   };
   if (typeof window.requestIdleCallback === "function") {
     const id = window.requestIdleCallback(run, { timeout: 3000 });

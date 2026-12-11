@@ -502,13 +502,18 @@ describe.skipIf(!PGLITE)("data-layer fixes through the Supabase driver on PGlite
         );
       }
       reads.length = 0;
-      const got = await driver.listDeliveriesForOrders(ids);
+      const got = await driver.listDeliveriesForOrders(T, ids);
       expect(reads.filter((t) => t === "deliveries")).toHaveLength(1);
       expect(new Set(got.map((d) => d.order_id))).toEqual(new Set(ids.slice(0, 15)));
       expect(got.every((d) => d.provider === "in_house_manual")).toBe(true);
 
+      // Another tenant asking for the same order ids gets nothing.
+      const other = crypto.randomUUID();
+      await db.query("insert into public.tenants (id, name, slug) values ($1, 'Other', $2)", [other, `x-${other.slice(0, 8)}`]);
+      expect(await driver.listDeliveriesForOrders(other, ids)).toEqual([]);
+
       reads.length = 0;
-      expect(await driver.listDeliveriesForOrders([])).toEqual([]);
+      expect(await driver.listDeliveriesForOrders(T, [])).toEqual([]);
       expect(reads).toHaveLength(0);
     }, 60_000);
   });

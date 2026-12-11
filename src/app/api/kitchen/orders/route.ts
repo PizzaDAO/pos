@@ -92,11 +92,14 @@ async function deliveryProviderOf(orderId: string): Promise<string | null> {
  * Delivery provider per order id for a whole board, in ONE batched read (not
  * one read per delivery ticket). Unreadable → empty (every provider null).
  */
-async function deliveryProvidersOf(orderIds: string[]): Promise<Map<string, string>> {
+async function deliveryProvidersOf(
+  tenantId: string,
+  orderIds: string[],
+): Promise<Map<string, string>> {
   const byOrder = new Map<string, string>();
   if (orderIds.length === 0) return byOrder;
   try {
-    for (const d of await getPosDriver().listDeliveriesForOrders(orderIds)) {
+    for (const d of await getPosDriver().listDeliveriesForOrders(tenantId, orderIds)) {
       if (!byOrder.has(d.order_id)) byOrder.set(d.order_id, d.provider);
     }
   } catch {
@@ -139,6 +142,7 @@ export async function GET(request: Request) {
   // Delivery tickets carry their delivery record's provider: it decides whether
   // the kitchen offers a hand-off (in-house only).
   const providers = await deliveryProvidersOf(
+    tenantId,
     built.filter((t) => t.order.channel === "online_delivery").map((t) => t.order.id),
   );
   const tickets = built.map((t) =>

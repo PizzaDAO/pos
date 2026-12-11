@@ -4151,10 +4151,26 @@ export function createSupabaseDriver(config: SupabaseDriverConfig): PosDriver {
       ).map(mapDelivery);
     },
 
-    async listDeliveriesForOrders(orderIds) {
+    async listDeliveriesForOrders(tenantId, orderIds) {
       if (orderIds.length === 0) return [];
-      // One read per 100 orders (chunked to keep the URL short), not one per order.
-      return (await selectIn("deliveries", "order_id", [...new Set(orderIds)])).map(mapDelivery);
+      // One read per 100 orders (chunked to keep the URL short), not one per
+      // order. Tenant-scoped as defense in depth: the ids come from the
+      // tenant's own board, but a stray id can never surface another tenant's row.
+      const chunks = await mapChunks([...new Set(orderIds)], 100, (chunk) =>
+        fetchAllPages<Row>(async (from, to) =>
+          unwrap(
+            await sb
+              .from("deliveries")
+              .select("*")
+              .eq("tenant_id", tenantId)
+              .in("order_id", chunk)
+              .order("order_id")
+              .order("id")
+              .range(from, to),
+          ) as Row[],
+        ),
+      );
+      return chunks.flat().map(mapDelivery);
     },
 
     async getDeliveryForOrder(orderId) {

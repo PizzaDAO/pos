@@ -140,7 +140,8 @@ describe("KDS on a busy night", () => {
     const b = await board();
     expect(batched).toHaveBeenCalledTimes(1);
     expect(single).not.toHaveBeenCalled();
-    expect(new Set(batched.mock.calls[0]![0])).toEqual(new Set(ids));
+    expect(batched.mock.calls[0]![0]).toBe(TENANT);
+    expect(new Set(batched.mock.calls[0]![1])).toEqual(new Set(ids));
 
     const byId = new Map(
       b.tickets.map((t: { order: { id: string }; deliveryProvider: string | null }) => [
@@ -150,6 +151,26 @@ describe("KDS on a busy night", () => {
     );
     for (const id of ids.slice(0, 10)) expect(byId.get(id)).toBe("in_house_manual");
     for (const id of ids.slice(10)) expect(byId.get(id)).toBeNull();
+  });
+
+  it("the batched deliveries read is tenant-scoped", async () => {
+    const id = await seed("online_delivery", 0);
+    const now = new Date().toISOString();
+    await getPosDriver().upsertDelivery({
+      id: `del-${id}`,
+      order_id: id,
+      tenant_id: TENANT,
+      location_id: LOCATION,
+      provider: "in_house_manual",
+      status: "pending_assignment",
+      created_at: now,
+      updated_at: now,
+    } as unknown as DeliveryRecord);
+    const driver = getPosDriver();
+    expect(await driver.listDeliveriesForOrders(TENANT, [id])).toHaveLength(1);
+    expect(
+      await driver.listDeliveriesForOrders("20000000-0000-0000-0000-000000000002", [id]),
+    ).toEqual([]);
   });
 
   it("no delivery tickets: no deliveries read at all", async () => {

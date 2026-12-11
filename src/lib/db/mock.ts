@@ -3038,9 +3038,14 @@ export const mockDriver: PosDriver = {
       .slice(0, limit);
   },
 
-  async listDeliveriesForOrders(orderIds: readonly string[]): Promise<DeliveryRecord[]> {
+  async listDeliveriesForOrders(
+    tenantId: string,
+    orderIds: readonly string[],
+  ): Promise<DeliveryRecord[]> {
     const wanted = new Set(orderIds);
-    return [...deliveries.values()].filter((d) => wanted.has(d.order_id));
+    return [...deliveries.values()].filter(
+      (d) => d.tenant_id === tenantId && wanted.has(d.order_id),
+    );
   },
 
   async getDeliveryForOrder(orderId: string): Promise<DeliveryRecord | null> {
