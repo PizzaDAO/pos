@@ -39,6 +39,13 @@ describe("Refund button state (pos.md P2-15)", () => {
     expect(refundDisabledReason(state, true)).toBeNull();
   });
 
+  it("explains an order paid in full on an external tender", () => {
+    const payments = [pay({ rail: "external" })];
+    const state = refundAvailability({ order: order("paid"), payments, balanceCents: 0 });
+    expect(state).toBe("disabled");
+    expect(refundDisabledReason(state, true, payments)).toMatch(/outside POS/i);
+  });
+
   it("is disabled when nothing is left to refund", () => {
     const state = refundAvailability({ order: order("voided"), payments: [pay()], balanceCents: 0 });
     expect(refundDisabledReason(state, false)).toMatch(/nothing left/i);

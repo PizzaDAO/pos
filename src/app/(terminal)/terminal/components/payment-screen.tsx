@@ -129,14 +129,14 @@ export function PaymentScreen({
       (p.status === "captured" || p.status === "authorized") &&
       p.amount_cents + p.tip_cents > p.refunded_cents,
   );
-  // Refund is hidden while money is still owed (the server refuses it,
+  // Refund is disabled (with a reason) while money is still owed (the server refuses it,
   // `order_unpaid`; a part payment is given back by Void) — pos.md P2-15.
   const refundState = refundAvailability({
     order: checkout.order,
     payments: checkout.payments,
     balanceCents: balance,
   });
-  const refundReason = refundDisabledReason(refundState, holdsMoney);
+  const refundReason = refundDisabledReason(refundState, holdsMoney, checkout.payments);
   const [adjustError, setAdjustError] = useState<string | null>(null);
 
   /**
@@ -724,7 +724,7 @@ export function PaymentScreen({
                   </Button>
                 </div>
                 {refundReason && (
-                  <p id="refund-reason" className="mt-2 text-xs text-muted-foreground" data-testid="refund-unpaid-hint">
+                  <p id="refund-reason" className="mt-2 text-xs text-muted-foreground" data-testid="refund-disabled-hint">
                     {refundReason}
                   </p>
                 )}

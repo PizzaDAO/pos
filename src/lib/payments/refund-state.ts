@@ -152,8 +152,11 @@ export function settledBaseCents(payments: readonly Payment[], dueCents: number)
 
 /**
  * Should the Refund action show, and is it usable (pos.md P1-6, P2-15)?
+ * The button is always rendered; anything but `enabled` shows it disabled with
+ * the reason from `refundDisabledReason`.
  *  - `hidden`: the order still owes money (the server refuses `order_unpaid`;
  *    a part payment is given back by voiding the order), or there is no order.
+ *    The UI shows it disabled, not hidden.
  *  - `enabled`: paid in full and money is still held on a tender POS can refund
  *    (not an `external` tender recorded from another system).
  *  - `disabled`: paid, but nothing is left to refund (refunded, voided, $0).
@@ -184,6 +187,7 @@ export function refundAvailability(input: {
 export function refundDisabledReason(
   state: "hidden" | "enabled" | "disabled",
   holdsMoney: boolean,
+  payments: Payment[] = [],
 ): string | null {
   if (state === "enabled") return null;
   if (state === "hidden") {
@@ -191,5 +195,12 @@ export function refundDisabledReason(
       ? "Refund opens once the order is paid in full. To give back a part payment, void the order."
       : "Refund opens once the order is paid in full.";
   }
+  const externalOnly = payments.some(
+    (p) =>
+      p.rail === "external" &&
+      (p.status === "captured" || p.status === "authorized") &&
+      p.amount_cents + p.tip_cents > p.refunded_cents,
+  );
+  if (externalOnly) return "Paid outside POS: refund it where it was taken.";
   return "Nothing left to refund on this order.";
 }

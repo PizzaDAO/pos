@@ -284,7 +284,7 @@ function CategoryCard({
         {editing ? (
           <div className="flex flex-1 items-center gap-2">
             <input
-              aria-label={`Category name`}
+              aria-label={`Name of category ${category.name}`}
               className="rounded-md border bg-background h-11 px-2 text-sm"
               value={name}
               onChange={(e) => setName(e.target.value)}
@@ -342,7 +342,7 @@ function CategoryCard({
           />
         ))}
         <div className="px-4 py-3">
-          <AddItem categoryId={category.id} tenantId={category.tenant_id} busy={busy} onMutate={onMutate} />
+          <AddItem categoryName={category.name} categoryId={category.id} tenantId={category.tenant_id} busy={busy} onMutate={onMutate} />
         </div>
       </div>
     </section>
@@ -350,11 +350,13 @@ function CategoryCard({
 }
 
 function AddItem({
+  categoryName,
   categoryId,
   tenantId,
   busy,
   onMutate,
 }: {
+  categoryName: string;
   categoryId: string;
   tenantId: string;
   busy: boolean;
@@ -365,7 +367,7 @@ function AddItem({
     <div className="flex gap-2">
       <input
         className="rounded-md border bg-background h-11 px-2 text-sm"
-        aria-label="New item name"
+        aria-label={`New item name in ${categoryName}`}
         placeholder="New item"
         value={name}
         onChange={(e) => setName(e.target.value)}
@@ -409,7 +411,7 @@ function ItemRow({
   return (
     <div className={cn("px-4 py-3", eightySixed && "bg-destructive/5")}>
       <div className="flex items-center justify-between gap-2">
-        <button className="min-w-0 flex-1 text-left" onClick={() => setOpen((v) => !v)}>
+        <button className="min-h-11 min-w-0 flex-1 text-left" onClick={() => setOpen((v) => !v)}>
           <span className="font-medium">{item.name}</span>
           {eightySixed && (
             <span className="ml-2 rounded-full bg-destructive/15 px-2 py-0.5 text-xs font-semibold text-destructive">
@@ -475,7 +477,7 @@ function ItemEditor({
     <div className="mt-3 space-y-4 rounded-lg bg-muted/30 p-3 text-sm">
       {/* Item-level fields */}
       <div className="flex flex-wrap items-end gap-3">
-        <label className="flex items-center gap-2">
+        <label className="flex min-h-11 items-center gap-2">
           <input
             type="checkbox"
             checked={item.is_half_and_half_capable}
@@ -493,7 +495,6 @@ function ItemEditor({
         <label className="flex items-center gap-2">
           Station
           <select
-            aria-label="Station"
             className="rounded-md border bg-background h-11 px-2"
             value={item.station}
             disabled={busy}
@@ -529,7 +530,7 @@ function ItemEditor({
                 <span className="text-xs text-muted-foreground">| this location:</span>
                 <input
                   className="w-24 rounded-md border bg-background h-11 px-2"
-                  aria-label={`${size.name} price at this location`}
+                  aria-label={`${item.name} ${size.name} price at this location`}
                   inputMode="decimal"
                   placeholder={(size.price_cents / 100).toFixed(2)}
                   defaultValue={
@@ -568,7 +569,7 @@ function ItemEditor({
               </div>
             );
           })}
-          <AddSize itemId={item.id} busy={busy} onMutate={onMutate} />
+          <AddSize itemName={item.name} itemId={item.id} busy={busy} onMutate={onMutate} />
         </div>
       </div>
     </div>
@@ -576,10 +577,12 @@ function ItemEditor({
 }
 
 function AddSize({
+  itemName,
   itemId,
   busy,
   onMutate,
 }: {
+  itemName: string;
   itemId: string;
   busy: boolean;
   onMutate: MutateFn;
@@ -590,14 +593,14 @@ function AddSize({
     <div className="flex flex-wrap items-center gap-2">
       <input
         className="w-32 rounded-md border bg-background h-11 px-2"
-        aria-label="New size name"
+        aria-label={`New size name for ${itemName}`}
         placeholder="Size name"
         value={name}
         onChange={(e) => setName(e.target.value)}
       />
       <input
         className="w-24 rounded-md border bg-background h-11 px-2"
-        aria-label="New size price"
+        aria-label={`New size price for ${itemName}`}
         placeholder="9.99"
         inputMode="decimal"
         value={price}
@@ -697,7 +700,7 @@ function ModifierGroupsSection({
                   <span className="text-xs text-muted-foreground">| here:</span>
                   <input
                     className="w-24 rounded-md border bg-background h-11 px-2"
-                    aria-label={`${mod.name} price at this location`}
+                    aria-label={`${group.name} ${mod.name} price at this location`}
                     inputMode="decimal"
                     placeholder={(mod.price_cents / 100).toFixed(2)}
                     defaultValue={mov?.price_cents != null ? (mov.price_cents / 100).toFixed(2) : ""}
@@ -734,7 +737,7 @@ function ModifierGroupsSection({
               );
             })}
             <div className="py-2">
-              <AddModifier groupId={group.id} busy={busy} onMutate={onMutate} />
+              <AddModifier groupName={group.name} groupId={group.id} busy={busy} onMutate={onMutate} />
             </div>
           </div>
         </div>
@@ -761,7 +764,7 @@ function AddModifierGroup({
         value={name}
         onChange={(e) => setName(e.target.value)}
       />
-      <label className="flex items-center gap-1 text-xs">
+      <label className="flex min-h-11 items-center gap-1 text-xs">
         <input type="checkbox" checked={half} onChange={(e) => setHalf(e.target.checked)} />
         ½&½
       </label>
@@ -781,10 +784,12 @@ function AddModifierGroup({
 }
 
 function AddModifier({
+  groupName,
   groupId,
   busy,
   onMutate,
 }: {
+  groupName: string;
   groupId: string;
   busy: boolean;
   onMutate: MutateFn;
@@ -795,14 +800,14 @@ function AddModifier({
     <div className="flex flex-wrap items-center gap-2">
       <input
         className="w-36 rounded-md border bg-background h-11 px-2"
-        aria-label="New modifier name"
+        aria-label={`New modifier name in ${groupName}`}
         placeholder="Modifier name"
         value={name}
         onChange={(e) => setName(e.target.value)}
       />
       <input
         className="w-24 rounded-md border bg-background h-11 px-2"
-        aria-label="New modifier price"
+        aria-label={`New modifier price in ${groupName}`}
         placeholder="1.50"
         inputMode="decimal"
         value={price}
