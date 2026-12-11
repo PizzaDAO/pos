@@ -22,6 +22,12 @@ export default function AuthConfirmPage() {
       origin,
       setSession: async (t) =>
         supabase ? supabase.auth.setSession(t) : { error: "not configured" },
+      // Verified with the auth server, so a stale cookie isn't "signed in".
+      getCurrentUserId: async () => {
+        if (!supabase) return null;
+        const { data } = await supabase.auth.getUser();
+        return data.user?.id ?? null;
+      },
     }).then((r) => {
       if (!r.ok) setFailed(true);
       // replace(): keep the tokens out of the back-button history.
