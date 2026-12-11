@@ -157,7 +157,7 @@ export function MenuManager({ tenantId, locationId }: Props) {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Button
-            size="sm"
+            size="sm" className="h-11"
             variant="outline"
             disabled={busy}
             onClick={() => setImporting(true)}
@@ -218,13 +218,14 @@ function AddCategory({
   return (
     <div className="flex gap-2">
       <input
-        className="rounded-md border bg-background px-2 py-1.5 text-sm"
+        className="rounded-md border bg-background h-11 px-2 text-sm"
+        aria-label="New category name"
         placeholder="New category"
         value={name}
         onChange={(e) => setName(e.target.value)}
       />
       <Button
-        size="sm"
+        size="sm" className="h-11"
         disabled={disabled || !name.trim()}
         onClick={() => {
           onAdd(name.trim());
@@ -283,12 +284,13 @@ function CategoryCard({
         {editing ? (
           <div className="flex flex-1 items-center gap-2">
             <input
-              className="rounded-md border bg-background px-2 py-1 text-sm"
+              aria-label={`Name of category ${category.name}`}
+              className="rounded-md border bg-background h-11 px-2 text-sm"
               value={name}
               onChange={(e) => setName(e.target.value)}
             />
             <Button
-              size="sm"
+              size="sm" className="h-11"
               disabled={busy}
               onClick={async () => {
                 await onMutate({
@@ -340,7 +342,7 @@ function CategoryCard({
           />
         ))}
         <div className="px-4 py-3">
-          <AddItem categoryId={category.id} tenantId={category.tenant_id} busy={busy} onMutate={onMutate} />
+          <AddItem categoryName={category.name} categoryId={category.id} tenantId={category.tenant_id} busy={busy} onMutate={onMutate} />
         </div>
       </div>
     </section>
@@ -348,11 +350,13 @@ function CategoryCard({
 }
 
 function AddItem({
+  categoryName,
   categoryId,
   tenantId,
   busy,
   onMutate,
 }: {
+  categoryName: string;
   categoryId: string;
   tenantId: string;
   busy: boolean;
@@ -362,13 +366,14 @@ function AddItem({
   return (
     <div className="flex gap-2">
       <input
-        className="rounded-md border bg-background px-2 py-1.5 text-sm"
+        className="rounded-md border bg-background h-11 px-2 text-sm"
+        aria-label={`New item name in ${categoryName}`}
         placeholder="New item"
         value={name}
         onChange={(e) => setName(e.target.value)}
       />
       <Button
-        size="sm"
+        size="sm" className="h-11"
         variant="outline"
         disabled={busy || !name.trim()}
         onClick={async () => {
@@ -406,7 +411,7 @@ function ItemRow({
   return (
     <div className={cn("px-4 py-3", eightySixed && "bg-destructive/5")}>
       <div className="flex items-center justify-between gap-2">
-        <button className="min-w-0 flex-1 text-left" onClick={() => setOpen((v) => !v)}>
+        <button className="min-h-11 min-w-0 flex-1 text-left" onClick={() => setOpen((v) => !v)}>
           <span className="font-medium">{item.name}</span>
           {eightySixed && (
             <span className="ml-2 rounded-full bg-destructive/15 px-2 py-0.5 text-xs font-semibold text-destructive">
@@ -421,7 +426,7 @@ function ItemRow({
         <div className="flex gap-1">
           <Button
             variant={eightySixed ? "outline" : "ghost"}
-            size="sm"
+            size="sm" className="h-11"
             disabled={busy}
             onClick={() =>
               eightySixed
@@ -472,7 +477,7 @@ function ItemEditor({
     <div className="mt-3 space-y-4 rounded-lg bg-muted/30 p-3 text-sm">
       {/* Item-level fields */}
       <div className="flex flex-wrap items-end gap-3">
-        <label className="flex items-center gap-2">
+        <label className="flex min-h-11 items-center gap-2">
           <input
             type="checkbox"
             checked={item.is_half_and_half_capable}
@@ -490,7 +495,7 @@ function ItemEditor({
         <label className="flex items-center gap-2">
           Station
           <select
-            className="rounded-md border bg-background px-2 py-1"
+            className="rounded-md border bg-background h-11 px-2"
             value={item.station}
             disabled={busy}
             onChange={(e) =>
@@ -524,7 +529,9 @@ function ItemEditor({
                 </span>
                 <span className="text-xs text-muted-foreground">| this location:</span>
                 <input
-                  className="w-24 rounded-md border bg-background px-2 py-1"
+                  className="w-24 rounded-md border bg-background h-11 px-2"
+                  aria-label={`${item.name} ${size.name} price at this location`}
+                  inputMode="decimal"
                   placeholder={(size.price_cents / 100).toFixed(2)}
                   defaultValue={
                     sov?.price_cents != null ? (sov.price_cents / 100).toFixed(2) : ""
@@ -546,7 +553,7 @@ function ItemEditor({
                 {sov?.price_cents != null && (
                   <Button
                     variant="ghost"
-                    size="sm"
+                    size="sm" className="h-11"
                     disabled={busy}
                     onClick={() => onClearOverride("size", size.id)}
                   >
@@ -562,7 +569,7 @@ function ItemEditor({
               </div>
             );
           })}
-          <AddSize itemId={item.id} busy={busy} onMutate={onMutate} />
+          <AddSize itemName={item.name} itemId={item.id} busy={busy} onMutate={onMutate} />
         </div>
       </div>
     </div>
@@ -570,10 +577,12 @@ function ItemEditor({
 }
 
 function AddSize({
+  itemName,
   itemId,
   busy,
   onMutate,
 }: {
+  itemName: string;
   itemId: string;
   busy: boolean;
   onMutate: MutateFn;
@@ -583,19 +592,22 @@ function AddSize({
   return (
     <div className="flex flex-wrap items-center gap-2">
       <input
-        className="w-32 rounded-md border bg-background px-2 py-1"
+        className="w-32 rounded-md border bg-background h-11 px-2"
+        aria-label={`New size name for ${itemName}`}
         placeholder="Size name"
         value={name}
         onChange={(e) => setName(e.target.value)}
       />
       <input
-        className="w-24 rounded-md border bg-background px-2 py-1"
+        className="w-24 rounded-md border bg-background h-11 px-2"
+        aria-label={`New size price for ${itemName}`}
         placeholder="9.99"
+        inputMode="decimal"
         value={price}
         onChange={(e) => setPrice(e.target.value)}
       />
       <Button
-        size="sm"
+        size="sm" className="h-11"
         variant="outline"
         disabled={busy || !name.trim() || !price.trim()}
         onClick={async () => {
@@ -687,7 +699,9 @@ function ModifierGroupsSection({
                   </span>
                   <span className="text-xs text-muted-foreground">| here:</span>
                   <input
-                    className="w-24 rounded-md border bg-background px-2 py-1"
+                    className="w-24 rounded-md border bg-background h-11 px-2"
+                    aria-label={`${group.name} ${mod.name} price at this location`}
+                    inputMode="decimal"
                     placeholder={(mod.price_cents / 100).toFixed(2)}
                     defaultValue={mov?.price_cents != null ? (mov.price_cents / 100).toFixed(2) : ""}
                     disabled={busy}
@@ -702,7 +716,7 @@ function ModifierGroupsSection({
                   />
                   <Button
                     variant={off ? "outline" : "ghost"}
-                    size="sm"
+                    size="sm" className="h-11"
                     disabled={busy}
                     onClick={() =>
                       off
@@ -723,7 +737,7 @@ function ModifierGroupsSection({
               );
             })}
             <div className="py-2">
-              <AddModifier groupId={group.id} busy={busy} onMutate={onMutate} />
+              <AddModifier groupName={group.name} groupId={group.id} busy={busy} onMutate={onMutate} />
             </div>
           </div>
         </div>
@@ -744,17 +758,18 @@ function AddModifierGroup({
   return (
     <div className="flex items-center gap-2">
       <input
-        className="rounded-md border bg-background px-2 py-1.5 text-sm"
+        className="rounded-md border bg-background h-11 px-2 text-sm"
+        aria-label="New modifier group name"
         placeholder="New group"
         value={name}
         onChange={(e) => setName(e.target.value)}
       />
-      <label className="flex items-center gap-1 text-xs">
+      <label className="flex min-h-11 items-center gap-1 text-xs">
         <input type="checkbox" checked={half} onChange={(e) => setHalf(e.target.checked)} />
         ½&½
       </label>
       <Button
-        size="sm"
+        size="sm" className="h-11"
         disabled={busy || !name.trim()}
         onClick={() => {
           onAdd(name.trim(), half);
@@ -769,10 +784,12 @@ function AddModifierGroup({
 }
 
 function AddModifier({
+  groupName,
   groupId,
   busy,
   onMutate,
 }: {
+  groupName: string;
   groupId: string;
   busy: boolean;
   onMutate: MutateFn;
@@ -782,19 +799,22 @@ function AddModifier({
   return (
     <div className="flex flex-wrap items-center gap-2">
       <input
-        className="w-36 rounded-md border bg-background px-2 py-1"
+        className="w-36 rounded-md border bg-background h-11 px-2"
+        aria-label={`New modifier name in ${groupName}`}
         placeholder="Modifier name"
         value={name}
         onChange={(e) => setName(e.target.value)}
       />
       <input
-        className="w-24 rounded-md border bg-background px-2 py-1"
+        className="w-24 rounded-md border bg-background h-11 px-2"
+        aria-label={`New modifier price in ${groupName}`}
         placeholder="1.50"
+        inputMode="decimal"
         value={price}
         onChange={(e) => setPrice(e.target.value)}
       />
       <Button
-        size="sm"
+        size="sm" className="h-11"
         variant="outline"
         disabled={busy || !name.trim()}
         onClick={async () => {
