@@ -1444,21 +1444,25 @@ export const mockDriver: PosDriver = {
       .slice(opts?.offset ?? 0, (opts?.offset ?? 0) + limit);
   },
 
-  async listKitchenOrders(tenantId, locationId, opts): Promise<Order[]> {
+  async listKitchenOrders(tenantId, locationId, opts) {
     ensureKitchenSeed();
     const limit = Math.min(Math.max(opts.limit ?? 500, 1), 500);
     const statuses = new Set<string>(opts.statuses);
     const mine = [...orders.values()]
       .filter((o) => o.tenant_id === tenantId && o.location_id === locationId)
       .sort((a, b) => b.created_at.localeCompare(a.created_at));
-    const active = mine
-      .filter((o) => statuses.has(o.status) && o.updated_at >= opts.activeSince)
-      .slice(0, limit);
+    const isActive = (o: Order) => statuses.has(o.status) && o.updated_at >= opts.activeSince;
+    // Same as the SQL read: the OLDEST active tickets, flagged past the limit.
+    const allActive = mine.filter(isActive).reverse();
+    const active = allActive.slice(0, limit);
     const recent = mine.filter((o) => o.updated_at >= opts.updatedSince).slice(0, limit);
     const seen = new Set(active.map((o) => o.id));
-    return [...active, ...recent.filter((o) => !seen.has(o.id))].sort((a, b) =>
-      b.created_at.localeCompare(a.created_at),
-    );
+    return {
+      orders: [...active, ...recent.filter((o) => !seen.has(o.id) && !isActive(o))].sort(
+        (a, b) => b.created_at.localeCompare(a.created_at),
+      ),
+      overflow: allActive.length > limit,
+    };
   },
 
   async listOrdersPage(tenantId, locationId, opts): Promise<Order[]> {
@@ -3032,6 +3036,16 @@ export const mockDriver: PosDriver = {
       )
       .sort((a, b) => a.created_at.localeCompare(b.created_at))
       .slice(0, limit);
+  },
+
+  async listDeliveriesForOrders(
+    tenantId: string,
+    orderIds: readonly string[],
+  ): Promise<DeliveryRecord[]> {
+    const wanted = new Set(orderIds);
+    return [...deliveries.values()].filter(
+      (d) => d.tenant_id === tenantId && wanted.has(d.order_id),
+    );
   },
 
   async getDeliveryForOrder(orderId: string): Promise<DeliveryRecord | null> {

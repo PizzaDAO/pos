@@ -449,8 +449,72 @@ describe.skipIf(!PGLITE)("data-layer fixes through the Supabase driver on PGlite
         activeSince: new Date(now - 7 * 86_400_000).toISOString(),
         updatedSince: new Date(now - 15 * 60_000).toISOString(),
       });
-      expect(got.map((o) => o.order_number).sort()).toEqual([active.order_number, "CAT-1", "V-1"].sort());
-      expect(got.find((o) => o.id === active.id)!.items).toHaveLength(1);
+      expect(got.overflow).toBe(false);
+      expect(got.orders.map((o) => o.order_number).sort()).toEqual([active.order_number, "CAT-1", "V-1"].sort());
+      expect(got.orders.find((o) => o.id === active.id)!.items).toHaveLength(1);
+    }, 60_000);
+
+    it("600 active tickets: keeps the OLDEST 500 and flags the overflow (W4, P2-2)", async () => {
+      const loc = crypto.randomUUID();
+      await db.query("insert into public.locations (id, tenant_id, name, slug) values ($1, $2, 'B', $3)", [loc, T, `b-${loc.slice(0, 8)}`]);
+      // Ticket n was placed n seconds after the first: BUSY-1 is the oldest.
+      await db.query(
+        `insert into public.orders (id, tenant_id, location_id, status, channel, totals, order_number, created_at, updated_at)
+         select gen_random_uuid(), $1, $2, 'placed', 'in_store', '{}'::jsonb, 'BUSY-' || n,
+                now() - interval '1 hour' + n * interval '1 second', now() - interval '1 hour'
+           from generate_series(1, 600) n`,
+        [T, loc],
+      );
+      const now = Date.now();
+      const opts = {
+        statuses: KDS_ACTIVE_STATUSES,
+        activeSince: new Date(now - 7 * 86_400_000).toISOString(),
+        updatedSince: new Date(now - 15 * 60_000).toISOString(),
+      };
+      const got = await driver.listKitchenOrders(T, loc, opts);
+      expect(got.overflow).toBe(true);
+      const numbers = new Set(got.orders.map((o) => o.order_number));
+      expect(got.orders).toHaveLength(500);
+      expect(numbers.has("BUSY-1")).toBe(true);
+      expect(numbers.has("BUSY-500")).toBe(true);
+      expect(numbers.has("BUSY-501")).toBe(false);
+
+      // Exactly at the cap: no flag.
+      await db.query("delete from public.orders where location_id = $1 and order_number in (select 'BUSY-' || n from generate_series(501, 600) n)", [loc]);
+      const atCap = await driver.listKitchenOrders(T, loc, opts);
+      expect(atCap.orders).toHaveLength(500);
+      expect(atCap.overflow).toBe(false);
+    }, 60_000);
+
+    it("reads the deliveries for many orders in one query (W4, P2-3)", async () => {
+      const loc = crypto.randomUUID();
+      await db.query("insert into public.locations (id, tenant_id, name, slug) values ($1, $2, 'D', $3)", [loc, T, `d-${loc.slice(0, 8)}`]);
+      const ids: string[] = [];
+      for (let i = 0; i < 20; i++) {
+        const o = await driver.createOrder(orderInput({ location_id: loc, channel: "online_delivery" }));
+        ids.push(o.id);
+      }
+      for (const id of ids.slice(0, 15)) {
+        await db.query(
+          `insert into public.deliveries (id, order_id, tenant_id, location_id, provider, dropoff)
+           values (gen_random_uuid(), $1, $2, $3, 'in_house_manual', '{}'::jsonb)`,
+          [id, T, loc],
+        );
+      }
+      reads.length = 0;
+      const got = await driver.listDeliveriesForOrders(T, ids);
+      expect(reads.filter((t) => t === "deliveries")).toHaveLength(1);
+      expect(new Set(got.map((d) => d.order_id))).toEqual(new Set(ids.slice(0, 15)));
+      expect(got.every((d) => d.provider === "in_house_manual")).toBe(true);
+
+      // Another tenant asking for the same order ids gets nothing.
+      const other = crypto.randomUUID();
+      await db.query("insert into public.tenants (id, name, slug) values ($1, 'Other', $2)", [other, `x-${other.slice(0, 8)}`]);
+      expect(await driver.listDeliveriesForOrders(other, ids)).toEqual([]);
+
+      reads.length = 0;
+      expect(await driver.listDeliveriesForOrders(T, [])).toEqual([]);
+      expect(reads).toHaveLength(0);
     }, 60_000);
   });
 

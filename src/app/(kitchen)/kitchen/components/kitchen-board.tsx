@@ -311,6 +311,16 @@ export function KitchenBoard({
         locationId={initialLocationId ?? DEMO_LOCATION_DOWNTOWN_ID}
       />
 
+      {board?.overflow && (
+        <div
+          role="alert"
+          data-testid="kds-overflow"
+          className="border-b bg-amber-100 px-4 py-2 text-base font-semibold text-amber-950 dark:bg-amber-900/40 dark:text-amber-100"
+        >
+          500+ open tickets. Showing the 500 oldest; bump finished orders to see newer ones.
+        </div>
+      )}
+
       {(board?.voided?.length ?? 0) > 0 && (
         <section
           aria-label="Voided orders"

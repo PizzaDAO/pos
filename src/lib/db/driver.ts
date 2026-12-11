@@ -145,6 +145,13 @@ export interface KitchenOrderListOptions {
   limit?: number;
 }
 
+/** The kitchen board's working set (see {@link PosDriver.listKitchenOrders}). */
+export interface KitchenOrderList {
+  orders: Order[];
+  /** More active tickets exist than `limit`: the newest were left off. */
+  overflow: boolean;
+}
+
 export interface OrderPageOptions {
   /** Exclusive keyset cursor. */
   after?: { created_at: string; id: string };
@@ -487,13 +494,15 @@ export interface PosDriver {
    * The kitchen board's working set, filtered in SQL: orders in one of
    * `statuses` updated at/after `activeSince`, plus ANY order updated at/after
    * `updatedSince` (recent voids for the STOP banner). De-duplicated, newest
-   * first, at most `limit` (default and max 500) of each kind.
+   * first, at most `limit` (default and max 500) of each kind. Past the limit
+   * the OLDEST active tickets are kept (they have waited longest) and
+   * `overflow` is set.
    */
   listKitchenOrders(
     tenantId: string,
     locationId: string,
     opts: KitchenOrderListOptions,
-  ): Promise<Order[]>;
+  ): Promise<KitchenOrderList>;
 
   /**
    * Keyset page of a location's orders, OLDEST first by (created_at, id), with
@@ -1501,6 +1510,16 @@ export interface PosDriver {
 
   /** Fetch the delivery for an order, or null. */
   getDeliveryForOrder(orderId: string): Promise<DeliveryRecord | null>;
+
+  /**
+   * The deliveries for many orders in one read (the KDS board), in no
+   * particular order, scoped to `tenantId`. Orders with no delivery (or
+   * another tenant's) are absent.
+   */
+  listDeliveriesForOrders(
+    tenantId: string,
+    orderIds: readonly string[],
+  ): Promise<DeliveryRecord[]>;
 
   /** Fetch a single delivery by id, or null. */
   getDelivery(id: string): Promise<DeliveryRecord | null>;
