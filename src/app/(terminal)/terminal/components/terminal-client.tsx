@@ -53,6 +53,7 @@ import {
   type PlacedOrderSummary,
 } from "./order-confirmation";
 import { OpenOrdersPanel, useOpenOrders } from "./open-orders";
+import { SmsOptInDialog } from "./sms-optin-dialog";
 
 // Dialogs the till opens on demand load as their own chunks (audit P2-8), so
 // they stay out of /terminal's first load. Each is prefetched once the till is
@@ -156,6 +157,7 @@ export function TerminalClient({
   const [showQueue, setShowQueue] = useState(false);
   const [showOpenOrders, setShowOpenOrders] = useState(false);
   const [showGiftCards, setShowGiftCards] = useState(false);
+  const [showSmsOptIn, setShowSmsOptIn] = useState(false);
   useEffect(() => prefetchDialogs(), []);
   const queuedStaff: QueuedStaff | null = activeStaff
     ? {
@@ -470,6 +472,7 @@ export function TerminalClient({
         onSwitchStaff={() => setShowStaffSwitch(true)}
         readerScope={{ tenantId: menu.tenantId, locationId: location }}
         onGiftCards={giftCards && sync.online ? () => setShowGiftCards(true) : undefined}
+        onSmsOptIn={sync.online ? () => setShowSmsOptIn(true) : undefined}
       />
 
       <div
@@ -590,6 +593,25 @@ export function TerminalClient({
             setPayOrderId(id);
           }}
           onClose={() => setShowGiftCards(false)}
+        />
+      )}
+
+      {showSmsOptIn && (
+        <SmsOptInDialog
+          tenantId={menu.tenantId}
+          activeStaffName={activeStaff?.name ?? null}
+          onSwitchStaff={() => {
+            setShowSmsOptIn(false);
+            setShowStaffSwitch(true);
+          }}
+          onDone={(recordedBy) => {
+            setShowSmsOptIn(false);
+            toast({
+              title: `Signed up for texts, recorded by ${recordedBy}`,
+              variant: "success",
+            });
+          }}
+          onClose={() => setShowSmsOptIn(false)}
         />
       )}
 
