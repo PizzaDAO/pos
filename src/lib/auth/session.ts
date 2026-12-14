@@ -34,6 +34,7 @@ import {
   isSupabaseAuthConfigured,
 } from "./supabase-server";
 import { requestMemo } from "./request-memo";
+import { splitBlockedTenants } from "@/lib/saas/tenant-status";
 
 /** The resolved current user + their tenant access, derived from the session. */
 export interface SessionUser {
@@ -41,6 +42,12 @@ export interface SessionUser {
   email: string;
   /** Tenant memberships (tenant_id + role) — drives ALL route/role gating. */
   memberships: Membership[];
+  /**
+   * Tenants the user belongs to that the platform suspended or cancelled.
+   * Their memberships are left out of `memberships` (audit 2026-11-18 P1-8);
+   * the page guards use this to show the "suspended" page.
+   */
+  suspendedTenantIds?: string[];
   /** True if the user is a platform super-admin (outside tenant RLS). */
   isPlatformAdmin: boolean;
   /**
@@ -133,14 +140,18 @@ export async function getCurrentUser(opts?: {
     opts?.simulatedAs === "platform" ? PLATFORM_ADMIN_EMAIL : DEMO_OWNER_EMAIL;
   const seedUser = await driver.getUserByEmail(email);
   if (!seedUser) return null;
-  const [memberships, isPlatformAdmin] = await Promise.all([
-    driver.listMembershipsForUser(seedUser.id),
-    driver.isPlatformAdmin(seedUser.id),
-  ]);
+  const [{ memberships, blockedTenantIds }, isPlatformAdmin] =
+    await Promise.all([
+      driver
+        .listMembershipsForUser(seedUser.id)
+        .then((ms) => splitBlockedTenants(driver, ms)),
+      driver.isPlatformAdmin(seedUser.id),
+    ]);
   return {
     id: seedUser.id,
     email: seedUser.email,
     memberships,
+    suspendedTenantIds: blockedTenantIds,
     isPlatformAdmin,
     real: false,
   };
@@ -158,8 +169,13 @@ async function resolveRealUser(): Promise<SessionUser | null> {
 
   const email = user.email ?? "";
   // auth.uid() == public.users.id (identity bridge). Resolve access by id.
-  const [memberships, isPlatformAdmin, sessionRes] = await Promise.all([
-    driver.listMembershipsForUser(user.id),
+  // A platform-suspended or cancelled tenant's memberships do not count, so
+  // every tenant guard (till, KDS, admin) refuses it (audit 2026-11-18 P1-8).
+  const [{ memberships, blockedTenantIds }, isPlatformAdmin, sessionRes] =
+    await Promise.all([
+    driver
+      .listMembershipsForUser(user.id)
+      .then((ms) => splitBlockedTenants(driver, ms)),
     driver.isPlatformAdmin(user.id),
     // The token was just verified by getUser(); read its sign-in time.
     supabase.auth.getSession().catch(() => null),
@@ -169,6 +185,7 @@ async function resolveRealUser(): Promise<SessionUser | null> {
     id: user.id,
     email,
     memberships,
+    suspendedTenantIds: blockedTenantIds,
     isPlatformAdmin,
     real: true,
     authAt: authTimeFromAccessToken(token),

@@ -115,6 +115,14 @@ export const RATE_LIMIT_RULES = {
   auth: { limit: 10, windowMs: 60_000 } satisfies RateLimitRule,
   /** PIN verification — extra strict (4-8 digit space is small). */
   pin: { limit: 8, windowMs: 60_000 } satisfies RateLimitRule,
+  /**
+   * PIN attempts from one IP across all its devices (the `pin` bucket is per
+   * IP + device so a shop's tills behind one router don't 429 each other).
+   * Per-staff lockout still bounds guessing (begin_pin_attempt).
+   */
+  pinIp: { limit: 120, windowMs: 60_000 } satisfies RateLimitRule,
+  /** "Resend the claim email", per target email: 3 an hour. */
+  claimResend: { limit: 3, windowMs: 3_600_000 } satisfies RateLimitRule,
   /** Order creation — high ceiling (a busy terminal places many). */
   orders: { limit: 60, windowMs: 60_000 } satisfies RateLimitRule,
   /** Payment capture / refund — moderate. */

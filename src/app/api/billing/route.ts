@@ -33,6 +33,7 @@ import {
   subscribeTenant,
 } from "@/lib/billing/service";
 import { requireTenantAdminOrOnboarding } from "@/lib/auth/onboarding-token";
+import { requireOwnerClaimed } from "@/lib/auth/owner-claim";
 import { recordAudit } from "@/lib/security";
 import type { SessionUser } from "@/lib/auth/session";
 
@@ -97,6 +98,9 @@ export async function POST(request: Request) {
   }
   const auth = await requireTenantAdminOrOnboarding(request, body.tenantId);
   if (!auth.ok) return auth.res;
+  // Not while the business waits for its owner to claim it (review P2-1).
+  const pendingOwner = await requireOwnerClaimed(auth.tenantId);
+  if (pendingOwner) return pendingOwner;
   const actor = auth.user;
   const driver = getPosDriver();
 

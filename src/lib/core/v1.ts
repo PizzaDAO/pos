@@ -93,6 +93,7 @@ import {
 import { priceOrder } from "@/lib/order-pricing";
 import { RepriceError, maxTipCents } from "@/lib/reprice";
 import { getPlan } from "@/lib/saas/plans";
+import { isPlatformBlocked } from "@/lib/saas/tenant-status";
 import { canUseOnlineOrdering, resolveEntitlements } from "@/lib/saas/entitlements";
 import { authenticateV1, isSimulatedV1, type AuthDeps } from "./auth";
 import {
@@ -2816,6 +2817,15 @@ export async function handleV1(
     // Authenticate BEFORE revealing whether a route exists.
     const principal = deps.principal ?? (await authenticateV1(req, deps.auth));
     if (!route) throw ProblemError.of("NOT_FOUND", { detail: `No route ${req.method} ${path}.` });
+    // A platform-suspended or cancelled tenant is refused outright, reads
+    // included (audit 2026-11-18 pos P1-8; writes already need `active`).
+    const driver = deps.driver ?? getPosDriver();
+    const tenantRow = await driver.getTenant(principal.tenant_id);
+    if (tenantRow && isPlatformBlocked(tenantRow)) {
+      throw ProblemError.of("FORBIDDEN", {
+        detail: "This tenant is suspended. Contact support.",
+      });
+    }
     // A kiosk holds `payments.terminal:write` instead of `payments:write`: it may
     // reach recordExternal, and the handler then allows only a captured terminal
     // tender (so this can never widen what the token may do).
@@ -2838,7 +2848,7 @@ export async function handleV1(
       url: new URL(req.url),
       params,
       principal,
-      driver: deps.driver ?? getPosDriver(),
+      driver,
       now: deps.now ?? (() => new Date()),
       requestId,
     });

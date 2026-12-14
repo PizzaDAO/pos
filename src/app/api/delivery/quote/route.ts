@@ -21,7 +21,7 @@ import { getPosDriver } from "@/lib/db";
 import { quoteDelivery } from "@/lib/delivery/service";
 import { deliveryQuoteFailure } from "@/lib/delivery/http";
 import { resolveStorefrontLocation } from "@/lib/shop/resolve-location";
-import { enforceRateLimit, isMoneyCents } from "@/lib/security";
+import { enforceSharedRateLimit, isMoneyCents } from "@/lib/security";
 
 export const runtime = "nodejs";
 
@@ -52,8 +52,9 @@ function isValid(body: unknown): body is QuoteBody {
 
 export async function POST(request: Request) {
   // Public + may call a paid provider API (DoorDash) — rate-limit per IP, in
-  // its own bucket so auto-quoting can't eat the order-intake budget.
-  const limited = enforceRateLimit(request, "deliveryQuote");
+  // its own bucket so auto-quoting can't eat the order-intake budget. Shared
+  // across instances (audit 2026-11-18 pos P1-9).
+  const limited = await enforceSharedRateLimit(request, "deliveryQuote");
   if (limited) return limited;
 
   let body: unknown;

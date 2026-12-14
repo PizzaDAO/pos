@@ -25,6 +25,7 @@
  * Inert by default: ingest requires the location's marketplace settings to be
  * enabled, and callbacks only go out when {@link canCallProvider}.
  */
+import { isPlatformBlocked } from "@/lib/saas/tenant-status";
 import { getPosDriver } from "@/lib/db";
 import type {
   MarketplaceOrderMeta,
@@ -237,6 +238,15 @@ export async function ingestMarketplaceWebhook(
       throw new MarketplaceError("disabled", "Not available.");
     tenantId = hits[0]!.tenant_id;
     locationId = hits[0]!.location_id;
+  }
+
+  // A platform-suspended/cancelled tenant takes no new marketplace orders
+  // (audit 2026-11-18 pos P1-8). Cancels still apply to its existing orders.
+  if (
+    parsed.kind !== "cancel" &&
+    isPlatformBlocked(await driver.getTenant(tenantId))
+  ) {
+    throw new MarketplaceError("suspended", "This store is suspended.");
   }
 
   const settings = await driver.getStoreSettings(tenantId, locationId);

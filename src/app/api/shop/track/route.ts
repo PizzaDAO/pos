@@ -27,7 +27,7 @@ import {
 } from "@/lib/delivery/service";
 import { toPublicDelivery } from "@/lib/delivery/public";
 import { captureError } from "@/lib/observability";
-import { enforceRateLimit } from "@/lib/security";
+import { enforceSharedRateLimit } from "@/lib/security";
 
 export const runtime = "nodejs";
 
@@ -40,7 +40,7 @@ export async function GET(request: Request) {
       { status: 400 },
     );
   }
-  const limited = enforceRateLimit(request, "track", {
+  const limited = await enforceSharedRateLimit(request, "track", {
     keys: [`order:${orderId}`],
   });
   if (limited) return limited;

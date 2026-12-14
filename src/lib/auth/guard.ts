@@ -53,6 +53,19 @@ function pickTenant(
   return { tenantId: null, allowed };
 }
 
+/** The user asked for a tenant the platform suspended (audit P1-8). */
+function isSuspendedRequest(
+  user: SessionUser,
+  requested: string | null | undefined,
+): boolean {
+  return Boolean(requested && user.suspendedTenantIds?.includes(requested));
+}
+
+/** No usable tenant: "suspended" when that is why, else "no access". */
+export function noAccessPath(user: Pick<SessionUser, "suspendedTenantIds">): string {
+  return user.suspendedTenantIds?.length ? "/suspended" : "/forbidden";
+}
+
 /**
  * Gate the tenant back office (/admin): owner|manager of the active tenant.
  * Redirects to /login when signed out, or /forbidden when authenticated but
@@ -64,8 +77,9 @@ export async function requireAdmin(
 ): Promise<ActiveContext> {
   const user = await getCurrentUser();
   if (!user) redirect("/login?redirect=/admin");
+  if (isSuspendedRequest(user, requestedTenant)) redirect("/suspended");
   const { tenantId, allowed } = pickTenant(user, "admin", requestedTenant ?? null);
-  if (allowed.length === 0) redirect("/forbidden");
+  if (allowed.length === 0) redirect(noAccessPath(user));
   // Multiple tenants and none chosen → send to the chooser.
   if (!tenantId) redirect("/login/choose?surface=admin");
   const locations = await getPosDriver().listLocations(tenantId);
@@ -84,12 +98,13 @@ export async function requireLocationSurface(
 ): Promise<ActiveContext> {
   const user = await getCurrentUser();
   if (!user) redirect(`/login?redirect=/${surface}`);
+  if (isSuspendedRequest(user, requested?.tenant)) redirect("/suspended");
   const { tenantId, allowed } = pickTenant(
     user,
     surface,
     requested?.tenant ?? null,
   );
-  if (allowed.length === 0) redirect("/forbidden");
+  if (allowed.length === 0) redirect(noAccessPath(user));
   if (!tenantId) redirect(`/login/choose?surface=${surface}`);
   if (!canEnterSurface(user.memberships, surface, tenantId)) {
     redirect("/forbidden");

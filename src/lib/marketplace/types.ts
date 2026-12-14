@@ -162,7 +162,8 @@ export class MarketplaceError extends Error {
       | "bad_payload"
       | "unknown_provider"
       | "not_found"
-      | "invalid_state",
+      | "invalid_state"
+      | "suspended",
     message: string,
   ) {
     super(message);

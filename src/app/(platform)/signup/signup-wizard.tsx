@@ -378,6 +378,10 @@ export function SignupWizard() {
                 value={ownerEmail}
                 onChange={(e) => setOwnerEmail(e.target.value)}
               />
+              <span className="mt-1 block text-xs text-muted-foreground">
+                Already have an account with this email? We&apos;ll email it a
+                link to add this business to that account.
+              </span>
             </label>
             <Button
               onClick={createBusiness}

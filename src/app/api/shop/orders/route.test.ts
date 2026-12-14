@@ -36,7 +36,7 @@ function req(body: unknown, ip = "7.7.7.7") {
 function order(over: Record<string, unknown> = {}) {
   seq += 1;
   return {
-    id: `shop-order-${seq}`,
+    id: `5b000000-0000-4000-8000-${String(seq).padStart(12, "0")}`,
     locationSlug: "tonys-uptown",
     items: [tamperedLine()],
     fulfillmentType: "pickup",

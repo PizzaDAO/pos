@@ -166,11 +166,20 @@ In the Supabase project → **Authentication**:
 - [ ] **URL Configuration → Site URL**: the production domain
       (e.g. `https://pos.example.com`).
 - [ ] **URL Configuration → Redirect URLs**: allow
-      `https://<domain>/auth/callback` and `https://<domain>/shop/**` (the
+      `https://<domain>/auth/callback`, `https://<domain>/auth/confirm` (the
+      signup owner-claim link is implicit-flow and lands there with the
+      session in the URL fragment; without it Supabase falls back to the Site
+      URL and the claim breaks) and `https://<domain>/shop/**` (the
       customer magic-link returns to `/shop/<tenant>/<location>?signedin=1` —
       two path segments, so the single-segment glob `/shop/*` is NOT enough;
       Supabase's `**` matches across `/`). Add the Vercel preview domains too
-      if you want auth to work on previews.
+      (`/auth/callback`, `/auth/confirm` and `/shop/**` on each preview
+      domain, e.g. `https://*-<team>.vercel.app/auth/confirm`) if you want
+      auth to work on previews.
+- [ ] **Emails → Magic Link template**: keep the link as
+      `{{ .ConfirmationURL }}`. It carries the per-link `redirect_to`
+      (`/auth/callback` or `/auth/confirm`); a hand-built URL (e.g. from
+      `{{ .SiteURL }}` or `{{ .TokenHash }}`) breaks both flows.
 - [ ] Configure the **SMTP** sender (or rely on Supabase's built-in email for
       low volume) so magic links actually send.
 

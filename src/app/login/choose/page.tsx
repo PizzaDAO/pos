@@ -1,5 +1,6 @@
 import { redirect } from "next/navigation";
 import { getCurrentUser } from "@/lib/auth/session";
+import { noAccessPath } from "@/lib/auth/guard";
 import { tenantsForSurface, type GatedSurface } from "@/lib/auth/roles";
 import { getPosDriver } from "@/lib/db";
 
@@ -33,7 +34,7 @@ export default async function ChooseTenantPage({
   if (!user) redirect(`/login?redirect=/${surface}`);
 
   const allowed = tenantsForSurface(user.memberships, surface);
-  if (allowed.length === 0) redirect("/forbidden");
+  if (allowed.length === 0) redirect(noAccessPath(user));
   if (allowed.length === 1) redirect(`/${surface}?tenant=${allowed[0]}`);
 
   const driver = getPosDriver();
