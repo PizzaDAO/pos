@@ -36,7 +36,7 @@ export function TipSelector({
             onChange(0);
           }}
           className={cn(
-            "rounded-md border py-2 text-sm",
+            "min-h-11 rounded-md border py-2 text-sm",
             mode === "preset" && tipCents === 0 && "border-primary bg-primary/10",
           )}
         >
@@ -54,7 +54,7 @@ export function TipSelector({
                 onChange(cents);
               }}
               className={cn(
-                "rounded-md border py-2 text-sm",
+                "min-h-11 rounded-md border py-2 text-sm",
                 active && "border-primary bg-primary/10",
               )}
             >
@@ -67,9 +67,13 @@ export function TipSelector({
         })}
       </div>
       <div className="flex items-center gap-2">
-        <span className="text-sm text-muted-foreground">Custom $</span>
+        <label htmlFor="tip-custom" className="text-sm text-muted-foreground">
+          Custom tip $
+        </label>
         <input
+          id="tip-custom"
           type="number"
+          inputMode="decimal"
           min={0}
           step="0.01"
           value={custom}
@@ -81,7 +85,7 @@ export function TipSelector({
           }}
           placeholder="0.00"
           className={cn(
-            "w-28 rounded-md border bg-background px-2 py-1 text-right text-sm",
+            "h-11 w-28 rounded-md border bg-background px-2 text-right text-sm",
             mode === "custom" && "border-primary",
           )}
         />

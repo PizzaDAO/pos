@@ -52,6 +52,11 @@ export interface VoidNotice {
 /** Response shape for the KDS orders API (what the polling fetcher returns). */
 export interface KitchenBoardResponse {
   tickets: KitchenTicket[];
+  /**
+   * More than 500 active tickets: the board holds the oldest 500 and the
+   * newest are left off until some are bumped. Optional for older servers.
+   */
+  overflow?: boolean;
   /** Recently voided food that was already fired (newest first). Optional for older clients. */
   voided?: VoidNotice[];
   /** Active driver name (diagnostics — mock vs supabase). */

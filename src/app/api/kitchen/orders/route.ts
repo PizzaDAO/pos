@@ -88,6 +88,26 @@ async function deliveryProviderOf(orderId: string): Promise<string | null> {
   }
 }
 
+/**
+ * Delivery provider per order id for a whole board, in ONE batched read (not
+ * one read per delivery ticket). Unreadable → empty (every provider null).
+ */
+async function deliveryProvidersOf(
+  tenantId: string,
+  orderIds: string[],
+): Promise<Map<string, string>> {
+  const byOrder = new Map<string, string>();
+  if (orderIds.length === 0) return byOrder;
+  try {
+    for (const d of await getPosDriver().listDeliveriesForOrders(tenantId, orderIds)) {
+      if (!byOrder.has(d.order_id)) byOrder.set(d.order_id, d.provider);
+    }
+  } catch {
+    byOrder.clear();
+  }
+  return byOrder;
+}
+
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
   const auth = await requireTenantAccess(
@@ -104,7 +124,8 @@ export async function GET(request: Request) {
   // Filtered in SQL: active tickets touched in the last week, plus anything changed
   // inside the void-notice window (a voided order or line). Not the location's
   // whole order history.
-  const [orders, settings, timezone] = await Promise.all([
+  // Past 500 active tickets the oldest are kept and `overflow` is set.
+  const [{ orders, overflow }, settings, timezone] = await Promise.all([
     driver.listKitchenOrders(tenantId, locationId, {
       statuses: KDS_ACTIVE_STATUSES,
       activeSince: new Date(now.getTime() - KDS_ACTIVE_WINDOW_MS).toISOString(),
@@ -120,16 +141,19 @@ export async function GET(request: Request) {
   const built = buildTickets(orders, now, thresholds);
   // Delivery tickets carry their delivery record's provider: it decides whether
   // the kitchen offers a hand-off (in-house only).
-  const tickets = await Promise.all(
-    built.map(async (t) =>
-      t.order.channel === "online_delivery"
-        ? { ...t, deliveryProvider: await deliveryProviderOf(t.order.id) }
-        : t,
-    ),
+  const providers = await deliveryProvidersOf(
+    tenantId,
+    built.filter((t) => t.order.channel === "online_delivery").map((t) => t.order.id),
+  );
+  const tickets = built.map((t) =>
+    t.order.channel === "online_delivery"
+      ? { ...t, deliveryProvider: providers.get(t.order.id) ?? null }
+      : t,
   );
 
   const body: KitchenBoardResponse = {
     tickets,
+    overflow,
     voided: buildVoidNotices(orders, now),
     driver: driver.name,
     serverTime: now.toISOString(),
