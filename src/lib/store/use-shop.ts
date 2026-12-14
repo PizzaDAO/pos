@@ -2,35 +2,25 @@
  * Storefront data hook (Phase 4). Loads the resolved location + menu + store
  * settings (incl. fulfillment) + payment settings from `/api/shop/location` via
  * TanStack Query, keyed by the storefront's (tenant slug, location slug) pair.
+ *
+ * The storefront page server-renders the same payload and passes it as
+ * `initial` (audit P2-7), so the first paint has the menu and there is no
+ * second request until the data goes stale.
  */
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-import type {
-  Location,
-  Menu,
-  PaymentSettings,
-  StoreSettings,
-} from "@/lib/db";
+import type { ShopResponse } from "@/lib/shop/storefront-payload";
 import type { StorefrontRef } from "@/lib/shop/storefront";
 
-export interface ShopResponse {
-  location: Location;
-  menu: Menu;
-  settings: StoreSettings;
-  paymentSettings: PaymentSettings;
-  /** False when card tender would be refused (tenant not Stripe-onboarded). */
-  cardReady?: boolean;
-  /** Per-rail availability of crypto tender (false when not configured). */
-  cryptoReady?: Partial<Record<"crypto_onchain_usdc" | "crypto_coinbase", boolean>>;
-  driver: string;
-  /** Gift cards / store credit are enabled for the storefront. */
-  giftCards?: boolean;
-  /** Training/demo banner copy; null/absent on a live store (display only). */
-  demo?: string | null;
-}
+export type { ShopResponse };
 
-export function useShop(store: StorefrontRef) {
+const STALE_MS = 60_000;
+
+export function useShop(
+  store: StorefrontRef,
+  initial?: { data: ShopResponse; loadedAt: number },
+) {
   return useQuery<ShopResponse>({
     queryKey: ["shop", store.tenantSlug, store.locationSlug],
     queryFn: async () => {
@@ -41,6 +31,8 @@ export function useShop(store: StorefrontRef) {
       if (!res.ok) throw new Error(`Failed to load shop (HTTP ${res.status})`);
       return (await res.json()) as ShopResponse;
     },
-    staleTime: 60_000,
+    initialData: initial?.data,
+    initialDataUpdatedAt: initial?.loadedAt,
+    staleTime: STALE_MS,
   });
 }

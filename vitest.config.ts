@@ -10,6 +10,9 @@ import { fileURLToPath } from "node:url";
  * the app does.
  */
 export default defineConfig({
+  // React 17+ automatic runtime, like Next: component tests render .tsx
+  // without `import React`.
+  esbuild: { jsx: "automatic" },
   resolve: {
     alias: {
       "@": fileURLToPath(new URL("./src", import.meta.url)),

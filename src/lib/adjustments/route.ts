@@ -9,7 +9,13 @@ import { NextResponse } from "next/server";
 import { getPosDriver, type Order } from "@/lib/db";
 import type { AdjustmentKind } from "@/lib/db/adjustment-types";
 import { enforceRateLimit, isClientId, readJsonBody } from "@/lib/security";
-import { authorizeAdjustment, loadPolicy, parseApproval, resolveTillActor } from "./authorize";
+import {
+  actorLocationDenied,
+  authorizeAdjustment,
+  loadPolicy,
+  parseApproval,
+  resolveTillActor,
+} from "./authorize";
 import { validateReason } from "./reasons";
 import type { ActionInput } from "./service";
 
@@ -63,8 +69,20 @@ export async function prepareAction(
   if (!reason.ok) {
     return { ok: false, res: NextResponse.json({ error: reason.error, code: "reason_required" }, { status: 422 }) };
   }
-  const who = await resolveTillActor(request, order.tenant_id);
+  // `via: "admin"`: the back office's Orders view (owner/manager PIN unlock).
+  // It only refunds; voids and comps stay at the till.
+  if (body.via !== undefined && body.via !== "till" && !(body.via === "admin" && reasonKind === "refund")) {
+    return { ok: false, res: NextResponse.json({ error: "via must be till (or admin for a refund)." }, { status: 422 }) };
+  }
+  const who = await resolveTillActor(
+    request,
+    order.tenant_id,
+    body.via === "admin" ? "admin" : "till",
+  );
   if (!who.ok) return who;
+  // Till or back office: staff scoped to other locations can't act here.
+  const elsewhere = actorLocationDenied(who.actor, order.location_id);
+  if (elsewhere) return { ok: false, res: elsewhere };
   const approval = parseApproval(body.approval);
   if (body.approval !== undefined && body.approval !== null && !approval) {
     return {

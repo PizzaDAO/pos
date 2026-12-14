@@ -29,14 +29,15 @@ import { useMemo, useState } from "react";
 import { Ban, CreditCard, Loader2, Percent, RotateCcw, X } from "lucide-react";
 import type { AdjustmentKind, AdjustmentRecord } from "@/lib/db";
 import { reasonLabel } from "@/lib/adjustments/reasons";
-import { AdjustOrderDialog, type AdjustMode } from "./adjust-order-dialog";
+import dynamic from "next/dynamic";
+import type { AdjustMode } from "./adjust-order-dialog";
 import type { PaymentSettings } from "@/lib/db";
 import type { PaymentRailKey } from "@/lib/payments/PaymentRail";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 import { formatMoney } from "@/lib/pricing";
-import { isFullyRefunded } from "@/lib/payments/refund-state";
+import { isFullyRefunded, refundAvailability, refundDisabledReason } from "@/lib/payments/refund-state";
 import { UNPAYABLE_ORDER_STATUSES } from "@/lib/giftcards/order-math";
 import { planCashTender } from "@/lib/payments/cash-tender";
 import { quickCashNotes } from "@/lib/till/quick-cash";
@@ -46,6 +47,12 @@ import { isLiveCardTender, tenderReaderId } from "@/lib/store/use-card-reader";
 import { TipSelector } from "./tip-selector";
 import { GiftCardTender } from "./gift-card-tender";
 import { ReceiptView } from "./receipt-view";
+
+// Refund / void / comp loads on demand (audit P2-8).
+const AdjustOrderDialog = dynamic(
+  () => import("./adjust-order-dialog").then((m) => m.AdjustOrderDialog),
+  { ssr: false },
+);
 
 /** Short staff-facing method names (provider detail lives in Admin). */
 const STAFF_RAIL_LABELS: Record<PaymentRailKey, string> = {
@@ -75,6 +82,8 @@ export interface PaymentScreenProps {
   paymentSettings: PaymentSettings;
   /** False hides card tenders (tenant not Stripe-onboarded in real mode). */
   cardReady?: boolean;
+  /** False hides the USDC tender (real USDC cannot settle yet, audit P2-11). */
+  usdcReady?: boolean;
   /** Offer the gift card / store credit tender. */
   giftCards?: boolean;
   onClose: () => void;
@@ -87,6 +96,7 @@ export function PaymentScreen({
   locationId,
   paymentSettings,
   cardReady = true,
+  usdcReady = true,
   giftCards = false,
   locationName,
   onClose,
@@ -126,7 +136,14 @@ export function PaymentScreen({
       (p.status === "captured" || p.status === "authorized") &&
       p.amount_cents + p.tip_cents > p.refunded_cents,
   );
-  const canRefund = holdsMoney && checkout.payments.some((p) => p.rail !== "external");
+  // Refund is disabled (with a reason) while money is still owed (the server refuses it,
+  // `order_unpaid`; a part payment is given back by Void) — pos.md P2-15.
+  const refundState = refundAvailability({
+    order: checkout.order,
+    payments: checkout.payments,
+    balanceCents: balance,
+  });
+  const refundReason = refundDisabledReason(refundState, holdsMoney, checkout.payments);
   const [adjustError, setAdjustError] = useState<string | null>(null);
 
   /**
@@ -345,7 +362,9 @@ export function PaymentScreen({
                   <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
                     {/* "Card — Stripe (online)" makes no sense at the till. */}
                     {PAYMENT_RAIL_KEYS.filter(
-                      (key) => key !== "stripe_online",
+                      (key) =>
+                        key !== "stripe_online" &&
+                        (usdcReady || key !== "crypto_onchain_usdc"),
                     ).map((key) => (
                       <button
                         key={key}
@@ -678,11 +697,18 @@ export function PaymentScreen({
             {checkout.order && (
               <div className="rounded-md border p-3" data-testid="adjust-panel">
                 <div className="mb-2 text-sm font-medium">Adjust order</div>
-                <div className="grid grid-cols-3 gap-2">
+                <div
+                  className="grid grid-cols-3 gap-2"
+                >
                   <Button
                     variant="outline"
-                    className="h-11 border-destructive px-2 text-destructive"
-                    disabled={checkout.loading || !canRefund}
+                    className={cn(
+                      "h-11 px-2",
+                      refundState === "enabled" && "border-destructive text-destructive",
+                    )}
+                    disabled={checkout.loading || refundState !== "enabled"}
+                    title={refundReason ?? undefined}
+                    aria-describedby={refundReason ? "refund-reason" : undefined}
                     onClick={() => setAdjustMode("refund")}
                   >
                     <RotateCcw className="mr-1 h-3.5 w-3.5" /> Refund
@@ -704,6 +730,11 @@ export function PaymentScreen({
                     <Percent className="mr-1 h-3.5 w-3.5" /> Comp
                   </Button>
                 </div>
+                {refundReason && (
+                  <p id="refund-reason" className="mt-2 text-xs text-muted-foreground" data-testid="refund-disabled-hint">
+                    {refundReason}
+                  </p>
+                )}
                 {adjustError && (
                   <p role="alert" className="mt-2 text-xs text-destructive">
                     {adjustError}

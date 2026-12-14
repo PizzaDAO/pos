@@ -52,6 +52,7 @@ import type {
   PaymentSessionRow,
   AllergenPublicationRecord,
   AllergenRow,
+  AllergenDisplaySetting,
   PaymentSettings,
   RefundReservation,
   StoredQuote,
@@ -61,6 +62,8 @@ import type {
 import {
   FINGERPRINT_STATUSES,
   LiveTenderConflictError,
+  UsdcTxHashReusedError,
+  holdsUsdcTxHash,
   PaymentSessionConflictError,
   ONE_LIVE_TENDER_RAILS,
   tenderFingerprint,
@@ -142,6 +145,12 @@ import { buildStarterMenu } from "@/lib/saas/menu-template";
 import type { ImportChanges } from "@/lib/menu-import/apply";
 import type { MenuSnapshot } from "@/lib/menu-import/types";
 import { seedKitchenOrders } from "./kds-seed";
+import {
+  isBeforeCursor,
+  matchesHistorySearch,
+  newestFirst,
+  type OrderHistoryHead,
+} from "@/lib/orders/history";
 import { buildSalesReport, locationBusinessDate } from "@/lib/reports";
 import { buildOwnerBundle, type OwnerReportBundle } from "@/lib/owner-reports";
 import { refundableParts, tipRefundedCents } from "@/lib/payments/refund-state";
@@ -336,6 +345,10 @@ const deliveries = new Map<string, DeliveryRecord>();
 const allergenPublications = new Map<string, AllergenPublicationRecord>();
 /** The latest published matrix per tenant. */
 const allergenRows = new Map<string, AllergenRow[]>();
+/** The latest publication id per tenant (the one `allergenRows` belongs to). */
+const latestAllergenPublication = new Map<string, string>();
+/** Storefront allergen display per `${tenant}:${location}`. */
+const allergenDisplay = new Map<string, AllergenDisplaySetting>();
 let orderSeq = 0;
 
 /**
@@ -1431,21 +1444,25 @@ export const mockDriver: PosDriver = {
       .slice(opts?.offset ?? 0, (opts?.offset ?? 0) + limit);
   },
 
-  async listKitchenOrders(tenantId, locationId, opts): Promise<Order[]> {
+  async listKitchenOrders(tenantId, locationId, opts) {
     ensureKitchenSeed();
     const limit = Math.min(Math.max(opts.limit ?? 500, 1), 500);
     const statuses = new Set<string>(opts.statuses);
     const mine = [...orders.values()]
       .filter((o) => o.tenant_id === tenantId && o.location_id === locationId)
       .sort((a, b) => b.created_at.localeCompare(a.created_at));
-    const active = mine
-      .filter((o) => statuses.has(o.status) && o.updated_at >= opts.activeSince)
-      .slice(0, limit);
+    const isActive = (o: Order) => statuses.has(o.status) && o.updated_at >= opts.activeSince;
+    // Same as the SQL read: the OLDEST active tickets, flagged past the limit.
+    const allActive = mine.filter(isActive).reverse();
+    const active = allActive.slice(0, limit);
     const recent = mine.filter((o) => o.updated_at >= opts.updatedSince).slice(0, limit);
     const seen = new Set(active.map((o) => o.id));
-    return [...active, ...recent.filter((o) => !seen.has(o.id))].sort((a, b) =>
-      b.created_at.localeCompare(a.created_at),
-    );
+    return {
+      orders: [...active, ...recent.filter((o) => !seen.has(o.id) && !isActive(o))].sort(
+        (a, b) => b.created_at.localeCompare(a.created_at),
+      ),
+      overflow: allActive.length > limit,
+    };
   },
 
   async listOrdersPage(tenantId, locationId, opts): Promise<Order[]> {
@@ -1465,6 +1482,40 @@ export const mockDriver: PosDriver = {
       )
       .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id))
       .slice(0, Math.min(Math.max(opts.limit, 1), 500));
+  },
+
+  async listOrderHistory(tenantId, locationId, opts): Promise<OrderHistoryHead[]> {
+    ensureKitchenSeed();
+    const limit = Math.min(Math.max(opts.limit, 1), 200);
+    return [...orders.values()]
+      .filter(
+        (o) =>
+          o.tenant_id === tenantId &&
+          o.location_id === locationId &&
+          (!opts.from || o.created_at >= opts.from) &&
+          (!opts.to || o.created_at < opts.to) &&
+          (!opts.channels || opts.channels.includes(o.channel)) &&
+          (!opts.statuses || opts.statuses.includes(o.status)) &&
+          (!opts.excludeStatuses || !opts.excludeStatuses.includes(o.status)) &&
+          (!opts.search || matchesHistorySearch(o, opts.search)) &&
+          (!opts.before || isBeforeCursor(o, opts.before)),
+      )
+      .sort(newestFirst)
+      .slice(0, limit)
+      .map((o) => ({
+        id: o.id,
+        tenant_id: o.tenant_id,
+        location_id: o.location_id,
+        status: o.status,
+        channel: o.channel,
+        currency: o.currency,
+        order_number: o.order_number,
+        totals: { ...o.totals },
+        discount_cents: o.discount_cents,
+        fulfillment: o.fulfillment ? structuredClone(o.fulfillment) : undefined,
+        core_ext: o.core_ext ? structuredClone(o.core_ext) : null,
+        created_at: o.created_at,
+      }));
   },
 
   async listOrderHeads(tenantId, opts) {
@@ -1896,6 +1947,26 @@ export const mockDriver: PosDriver = {
     };
   },
 
+  async claimUsdcTxHash(paymentId: string, txHash: string): Promise<Payment | null> {
+    const p = payments.get(paymentId);
+    if (!p || p.status !== "pending" || p.crypto_tx_hash) return null;
+    const next: Payment = { ...p, crypto_tx_hash: txHash, crypto_chain: "base", updated_at: nowIso() };
+    // Mirror payments_usdc_tx_hash_uq.
+    if (
+      holdsUsdcTxHash(next) &&
+      [...payments.values()].some(
+        (o) =>
+          o.id !== paymentId &&
+          holdsUsdcTxHash(o) &&
+          o.crypto_tx_hash!.toLowerCase() === txHash.toLowerCase(),
+      )
+    ) {
+      throw new UsdcTxHashReusedError();
+    }
+    payments.set(paymentId, next);
+    return next;
+  },
+
   async upsertPayment(payment: Payment): Promise<Payment> {
     const existing = payments.get(payment.id);
     // Mirror payments_one_live_card_or_cb: one live card/Coinbase tender per
@@ -1912,6 +1983,18 @@ export const mockDriver: PosDriver = {
       )
     ) {
       throw new LiveTenderConflictError();
+    }
+    // Mirror payments_usdc_tx_hash_uq: one onchain tx pays one tender.
+    if (
+      holdsUsdcTxHash(payment) &&
+      [...payments.values()].some(
+        (p) =>
+          p.id !== payment.id &&
+          holdsUsdcTxHash(p) &&
+          p.crypto_tx_hash!.toLowerCase() === payment.crypto_tx_hash!.toLowerCase(),
+      )
+    ) {
+      throw new UsdcTxHashReusedError();
     }
     if (existing) {
       const merged: Payment = {
@@ -2373,12 +2456,47 @@ export const mockDriver: PosDriver = {
     };
     allergenPublications.set(pub.id, pub);
     allergenRows.set(tenantId, input.rows.map((r) => ({ ...r })));
+    latestAllergenPublication.set(tenantId, pub.id);
     return { outcome: "ok", publication: { ...pub } };
   },
 
   async getAllergenPublication(tenantId, id) {
     const p = allergenPublications.get(id);
     return p && p.tenant_id === tenantId ? { ...p } : null;
+  },
+
+  async getLatestAllergens(tenantId) {
+    const id = latestAllergenPublication.get(tenantId);
+    const p = id ? allergenPublications.get(id) : undefined;
+    if (!p || p.tenant_id !== tenantId) return null;
+    return {
+      publication: { ...p },
+      rows: (allergenRows.get(tenantId) ?? []).map((r) => structuredClone(r)),
+    };
+  },
+
+  async getAllergenDisplay(tenantId, locationId) {
+    const s = allergenDisplay.get(`${tenantId}:${locationId}`);
+    return s ? { ...s } : null;
+  },
+
+  async setAllergenDisplay(tenantId, locationId, change) {
+    const key = `${tenantId}:${locationId}`;
+    const prev = allergenDisplay.get(key);
+    const next: AllergenDisplaySetting = {
+      tenant_id: tenantId,
+      location_id: locationId,
+      disclaimer_version: prev?.disclaimer_version ?? null,
+      accepted_at: prev?.accepted_at ?? null,
+      accepted_by_user_id: prev?.accepted_by_user_id ?? null,
+      accepted_by_staff_id: prev?.accepted_by_staff_id ?? null,
+      accepted_by_label: prev?.accepted_by_label ?? null,
+      ...(change.enabled ? change.acceptance : {}),
+      enabled: change.enabled,
+      updated_at: nowIso(),
+    };
+    allergenDisplay.set(key, next);
+    return { ...next };
   },
 
   async saveQuote(quote) {
@@ -2918,6 +3036,16 @@ export const mockDriver: PosDriver = {
       )
       .sort((a, b) => a.created_at.localeCompare(b.created_at))
       .slice(0, limit);
+  },
+
+  async listDeliveriesForOrders(
+    tenantId: string,
+    orderIds: readonly string[],
+  ): Promise<DeliveryRecord[]> {
+    const wanted = new Set(orderIds);
+    return [...deliveries.values()].filter(
+      (d) => d.tenant_id === tenantId && wanted.has(d.order_id),
+    );
   },
 
   async getDeliveryForOrder(orderId: string): Promise<DeliveryRecord | null> {
@@ -3974,6 +4102,14 @@ export function resetMockPayments(): void {
   printers.clear();
   printJobs.clear();
   printSettings.clear();
+}
+
+/** Test helper: clear allergen publications and display settings. */
+export function resetMockAllergens(): void {
+  allergenPublications.clear();
+  allergenRows.clear();
+  latestAllergenPublication.clear();
+  allergenDisplay.clear();
 }
 
 /** Test helper: clear customers, magic-link tokens, and deliveries. */

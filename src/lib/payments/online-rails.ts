@@ -8,7 +8,9 @@ import type { PaymentRailKey } from "./PaymentRail";
 import {
   cardRailsSimulated,
   isCoinbaseConfigured,
+  isCoinbaseReady,
   isOnchainConfigured,
+  isOnchainReady,
 } from "./env";
 
 export const ONLINE_ORDER_RAILS: readonly (PaymentRailKey | "cash")[] = [
@@ -34,10 +36,13 @@ export function onlineRailAvailable(rail: PaymentRailKey | "cash"): boolean {
       return true;
     case "stripe_online":
       return true; // gated separately by card readiness / the connect gate
+    // A rail with live credentials is offered only once FULLY configured (audit
+    // P2-11): Coinbase needs its webhook secret, USDC its pay-to address. One
+    // with no credentials simulates, so only in a whole-environment simulation.
     case "crypto_onchain_usdc":
-      return isOnchainConfigured() || cardRailsSimulated();
+      return isOnchainConfigured() ? isOnchainReady() : cardRailsSimulated();
     case "crypto_coinbase":
-      return isCoinbaseConfigured() || cardRailsSimulated();
+      return isCoinbaseConfigured() ? isCoinbaseReady() : cardRailsSimulated();
     default:
       return false;
   }

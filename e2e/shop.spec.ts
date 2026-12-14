@@ -115,15 +115,15 @@ test("online order — DELIVERY — in-zone quote, places and tracks", async ({
   await addHalfAndHalfAndOpenCheckout(page);
 
   // STEP 1 — fulfillment: choose Delivery, fill an IN-ZONE address (ZIP 10001),
-  // get a quote, then Continue.
+  // the quote arrives on its own (no button, audit P2-12), then Continue.
   await page.getByRole("button", { name: "Delivery", exact: true }).click();
   await page.getByLabel("Street address").fill("123 Main St");
   await page.getByLabel("City").fill("New York");
   await page.getByLabel("State").fill("NY");
   await page.getByLabel("ZIP / postal code").fill("10001");
-  await page
-    .getByRole("button", { name: "Check delivery & get a quote" })
-    .click();
+  await expect(
+    page.getByRole("button", { name: "Check delivery & get a quote" }),
+  ).toHaveCount(0);
   await expect(page.getByText("Delivery available:")).toBeVisible({
     timeout: 30_000,
   });

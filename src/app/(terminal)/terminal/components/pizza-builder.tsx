@@ -16,6 +16,8 @@ import { cn } from "@/lib/utils";
 import { soldOutSets, type SoldOut } from "@/lib/menu-availability";
 import { formatMoney, withLinePricing } from "@/lib/pricing";
 import { defaultSizeFor } from "@/lib/till/default-size";
+import { allergensForSelection, type MenuAllergens } from "@/lib/allergens/display";
+import { AllergenInfo } from "@/components/allergen-info";
 import {
   buildLine,
   placementPriceCents,
@@ -36,6 +38,8 @@ export interface PizzaBuilderProps {
   soldOut?: SoldOut;
   /** Size name to preselect for a new line (the till's default size). */
   defaultSizeName?: string | null;
+  /** Published allergens; absent unless the owner turned display on. */
+  allergens?: MenuAllergens;
 }
 
 const NONE_SOLD_OUT = soldOutSets(null);
@@ -48,6 +52,7 @@ export function PizzaBuilder({
   onConfirm,
   soldOut = NONE_SOLD_OUT,
   defaultSizeName = null,
+  allergens,
 }: PizzaBuilderProps) {
   const singleGroups = item.modifierGroups.filter((g) => !g.supports_half);
   const halfGroups = item.modifierGroups.filter((g) => g.supports_half);
@@ -127,6 +132,16 @@ export function PizzaBuilder({
   );
 
   const preview = withLinePricing(previewLine);
+
+  const allergenSummary = useMemo(
+    () =>
+      allergensForSelection(allergens, {
+        itemId: item.id,
+        sizeId,
+        modifiers: selections.map((sel) => sel.modifier),
+      }),
+    [allergens, item.id, sizeId, selections],
+  );
 
   // ---- Validation: required single-select groups must be chosen -------------
   // Server rules (see lib/shop/reprice.ts) the builder must never violate:
@@ -211,6 +226,8 @@ export function PizzaBuilder({
 
         {/* Body */}
         <div className="flex-1 space-y-4 overflow-y-auto p-4">
+          {allergenSummary && <AllergenInfo summary={allergenSummary} />}
+
           {/* Sizes */}
           {item.sizes.length > 0 && (
             <section>

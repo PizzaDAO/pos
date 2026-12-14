@@ -2,7 +2,8 @@
  * Checkout flow (Phase 4) — the customer-facing checkout for /shop.
  *
  * Steps: (1) fulfillment (pickup/delivery) + scheduling (ASAP/scheduled, gated
- * by store hours + prep) + delivery address (zone-gated quote w/ fee+ETA);
+ * by store hours + prep) + delivery address (zone-gated quote w/ fee+ETA,
+ * requested automatically once the address is complete);
  * (2) identity (guest, or optional magic-link account stub); (3) payment via the
  * existing online rails (stripe_online card / crypto, simulated when unkeyed) +
  * optional tip; (4) confirmation with a tracking link. The server re-validates
@@ -28,21 +29,20 @@ import { canEscDismissCheckout } from "@/lib/shop/checkout-dismiss";
 import { cn } from "@/lib/utils";
 import { computeOrderTotals, formatMoney } from "@/lib/pricing";
 import { useCustomerCart } from "@/lib/store/customer-cart";
-import {
-  useShopCheckout,
-  type DeliveryQuoteResult,
-} from "@/lib/store/use-shop-checkout";
+import { useShopCheckout } from "@/lib/store/use-shop-checkout";
+import { useAutoDeliveryQuote } from "@/lib/store/use-auto-delivery-quote";
 import {
   forgetCheckoutOrderId,
   getCheckoutOrderId,
 } from "@/lib/store/checkout-order-id";
 import {
   asapAvailability,
-  generateSlots,
+  generateSlotDays,
 } from "@/lib/shop/scheduling";
 import type { ShopResponse } from "@/lib/store/use-shop";
 import { storefrontKey } from "@/lib/shop/storefront";
 import { GiftCardField, applyShopGiftCard } from "./gift-card-field";
+import { SchedulePicker } from "./schedule-picker";
 
 type Fulfillment = "pickup" | "delivery";
 type Step = "fulfillment" | "identity" | "payment" | "waiting" | "done";
@@ -93,7 +93,27 @@ export function CheckoutFlow({
     postal_code: "",
     country: "US",
   });
-  const [quote, setQuote] = useState<DeliveryQuoteResult | null>(null);
+  // Quoted automatically (debounced) once the street and ZIP are complete.
+  const scheduledForQuote = when === "asap" ? undefined : when;
+  const {
+    quote,
+    setQuote,
+    quoting: quotingDelivery,
+  } = useAutoDeliveryQuote({
+    enabled: fulfillment === "delivery",
+    address,
+    subtotalCents,
+    scheduledFor: scheduledForQuote,
+    requestQuote: () =>
+      checkout.quoteDelivery({
+        tenantId: location.tenant_id,
+        locationId: location.id,
+        dropoff: address,
+        subtotalCents,
+        currency,
+        scheduledFor: scheduledForQuote,
+      }),
+  });
 
   // Identity
   const [email, setEmail] = useState("");
@@ -136,10 +156,10 @@ export function CheckoutFlow({
   const asap = fulfillmentSettings
     ? asapAvailability(fulfillmentSettings, now, storeTimeZone)
     : { available: false, reason: "Unavailable" };
-  const slots = useMemo(
+  const slotDays = useMemo(
     () =>
       fulfillmentSettings
-        ? generateSlots(fulfillmentSettings, now, storeTimeZone)
+        ? generateSlotDays(fulfillmentSettings, now, storeTimeZone)
         : [],
     [fulfillmentSettings, now, storeTimeZone],
   );
@@ -156,18 +176,6 @@ export function CheckoutFlow({
     [items, settings.tax_rate_bps, tipCents],
   );
   const grandTotal = totals.total_cents + deliveryFee;
-
-  async function handleGetQuote() {
-    const q = await checkout.quoteDelivery({
-      tenantId: location.tenant_id,
-      locationId: location.id,
-      dropoff: address,
-      subtotalCents,
-      currency,
-      scheduledFor: when === "asap" ? undefined : when,
-    });
-    setQuote(q);
-  }
 
   const fulfillmentValid =
     (when === "asap" ? asap.available : Boolean(when)) &&
@@ -477,10 +485,9 @@ export function CheckoutFlow({
                       className={INPUT}
                       autoComplete="address-line1"
                       value={address.line1}
-                      onChange={(e) => {
-                        setAddress({ ...address, line1: e.target.value });
-                        setQuote(null);
-                      }}
+                      onChange={(e) =>
+                        setAddress({ ...address, line1: e.target.value })
+                      }
                     />
                   </Field>
                   <Field label="Apt / unit (optional)" htmlFor="co-line2">
@@ -525,20 +532,20 @@ export function CheckoutFlow({
                       autoComplete="postal-code"
                       inputMode="numeric"
                       value={address.postal_code}
-                      onChange={(e) => {
-                        setAddress({ ...address, postal_code: e.target.value });
-                        setQuote(null);
-                      }}
+                      onChange={(e) =>
+                        setAddress({ ...address, postal_code: e.target.value })
+                      }
                     />
                   </Field>
-                  <Button
-                    variant="outline"
-                    className="h-11 w-full"
-                    disabled={!address.line1 || !address.postal_code}
-                    onClick={handleGetQuote}
-                  >
-                    Check delivery & get a quote
-                  </Button>
+                  {quotingDelivery && !quote && (
+                    <p
+                      className="flex items-center gap-2 text-sm text-muted-foreground"
+                      role="status"
+                    >
+                      <Loader2 className="h-4 w-4 animate-spin" /> Checking
+                      delivery…
+                    </p>
+                  )}
                   {quote && (
                     <div className="rounded-md border border-emerald-500/50 bg-emerald-500/10 p-2 text-sm">
                       Delivery available:{" "}
@@ -575,22 +582,12 @@ export function CheckoutFlow({
                       </span>
                     )}
                   </button>
-                  <select
-                    aria-label="Schedule for later"
-                    value={when === "asap" ? "" : when}
-                    onChange={(e) =>
-                      setWhen(e.target.value || "asap")
-                    }
-                    className="min-h-11 flex-1 rounded-lg border bg-background px-2 text-base sm:text-sm"
-                  >
-                    <option value="">Schedule for later…</option>
-                    {slots.map((s) => (
-                      <option key={s.iso} value={s.iso}>
-                        {s.label}
-                      </option>
-                    ))}
-                  </select>
                 </div>
+                <SchedulePicker
+                  days={slotDays}
+                  value={when}
+                  onChange={setWhen}
+                />
               </section>
 
               <Button

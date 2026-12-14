@@ -229,6 +229,7 @@ export function CartPanel({
               <input
                 id="discount"
                 type="number"
+                inputMode="decimal"
                 min={0}
                 step="0.01"
                 value={discountCents ? (discountCents / 100).toString() : ""}
@@ -237,7 +238,7 @@ export function CartPanel({
                   setDiscount(Number.isFinite(v) ? Math.round(v * 100) : 0);
                 }}
                 placeholder="0.00"
-                className="w-24 rounded-md border bg-background px-2 py-1 text-right text-sm"
+                className="h-11 w-24 rounded-md border bg-background px-2 text-right text-sm"
               />
             </div>
           </div>

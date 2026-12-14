@@ -1184,6 +1184,71 @@ begin
   assert n = 0, format('an abandoned checkout emits nothing, saw %s', n);
 end $$;
 
+-- W6) Storefront allergens: the publication rows and the per-location display
+--     switch (with the acceptance, which names a person) are service-key only.
+--     Neither anon nor a member of ANY tenant (even the owning one) reads them
+--     through PostgREST; the server filters by tenant (driver tests).
+insert into public.menu_allergen_publications (id, tenant_id, version, payload_hash, row_count)
+values ('a11e0000-0000-0000-0000-0000000000b1', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'w6', 'hash-w6', 0);
+insert into public.location_allergen_display
+  (tenant_id, location_id, enabled, disclaimer_version, accepted_at, accepted_by_label)
+values ('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'b1b1b1b1-b1b1-b1b1-b1b1-b1b1b1b1b1b1', true,
+        'd1-test', now(), 'bob@tenant-b.example');
+do $$
+begin
+  insert into public.location_allergen_display (tenant_id, location_id, enabled)
+  values ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1', true);
+  raise exception 'allergen display must not turn on without an acceptance';
+exception when check_violation then
+  null;
+end $$;
+
+-- Bob owns tenant B, the rows' tenant: still nothing through PostgREST.
+select pg_temp.act_as('22222222-2222-2222-2222-222222222222');
+do $$
+declare n int; tbl text;
+begin
+  foreach tbl in array array['menu_allergen_publications', 'menu_allergen_rows', 'location_allergen_display']
+  loop
+    begin
+      execute format('select count(*) from public.%I', tbl) into n;
+      assert n = 0, format('an authenticated member must NOT read %s rows, saw %s', tbl, n);
+    exception when insufficient_privilege then
+      null;
+    end;
+  end loop;
+end $$;
+reset role;
+
+select pg_temp.act_as('22222222-2222-2222-2222-222222222222');
+do $$
+declare blocked boolean := false;
+begin
+  begin
+    update public.location_allergen_display set enabled = true;
+  exception when insufficient_privilege then
+    blocked := true;
+  end;
+  assert blocked, 'an authenticated member must NOT write location_allergen_display';
+end $$;
+reset role;
+
+set local role anon;
+do $$
+declare n int; tbl text;
+begin
+  foreach tbl in array array['menu_allergen_publications', 'menu_allergen_rows', 'location_allergen_display']
+  loop
+    begin
+      execute format('select count(*) from public.%I', tbl) into n;
+      assert n = 0, format('anon must NOT read %s rows, saw %s', tbl, n);
+    exception when insufficient_privilege then
+      null;
+    end;
+  end loop;
+end $$;
+reset role;
+
 select 'RLS isolation test PASSED' as result;
 
 rollback;

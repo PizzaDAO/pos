@@ -23,6 +23,7 @@ import {
   Eye,
   Gift,
   LayoutGrid,
+  ListOrdered,
   MapPin,
   Printer,
   Receipt,
@@ -54,6 +55,10 @@ const MenuManager = dynamic(
   () => import("./menu-manager").then((m) => m.MenuManager),
   { loading: PanelFallback },
 );
+const AllergenDisplay = dynamic(
+  () => import("./allergen-display").then((m) => m.AllergenDisplay),
+  { loading: PanelFallback },
+);
 const InventoryManager = dynamic(
   () => import("./inventory-manager").then((m) => m.InventoryManager),
   { loading: PanelFallback },
@@ -79,6 +84,10 @@ const LocationsManager = dynamic(
 );
 const LatePayments = dynamic(
   () => import("./late-payments").then((m) => m.LatePayments),
+  { loading: PanelFallback },
+);
+const OrdersToday = dynamic(
+  () => import("./orders-today").then((m) => m.OrdersToday),
   { loading: PanelFallback },
 );
 const StuckRefunds = dynamic(
@@ -118,6 +127,7 @@ type Tab =
   | "locations"
   | "plan"
   | "payments"
+  | "orders"
   | "late"
   | "printers"
   | "giftcards"
@@ -201,6 +211,7 @@ export function AdminShell({
       { id: "locations", label: "Locations", icon: MapPin },
       { id: "plan", label: "Plan", icon: Wallet },
       { id: "payments", label: "Payments", icon: CreditCard },
+      { id: "orders", label: "Orders", icon: ListOrdered },
       { id: "late", label: "Late payments", icon: AlertTriangle },
       { id: "printers", label: "Printers", icon: Printer },
       { id: "giftcards", label: "Gift cards", icon: Gift },
@@ -287,7 +298,10 @@ export function AdminShell({
 
       <main id="main-content" className="mx-auto max-w-6xl px-4 py-6">
         {tab === "menu" && locationId && (
-          <MenuManager tenantId={tenantId} locationId={locationId} />
+          <div className="space-y-6">
+            <MenuManager tenantId={tenantId} locationId={locationId} />
+            <AllergenDisplay tenantId={tenantId} locationId={locationId} />
+          </div>
         )}
         {tab === "inventory" && locationId && (
           <InventoryManager tenantId={tenantId} locationId={locationId} />
@@ -329,6 +343,13 @@ export function AdminShell({
               locations.find((l) => l.id === locationId)
                 ?.business_day_cutoff_minutes ?? 0
             }
+          />
+        )}
+        {tab === "orders" && locationId && (
+          <OrdersToday
+            key={locationId}
+            tenantId={tenantId}
+            locationId={locationId}
           />
         )}
         {tab === "late" && locationId && (

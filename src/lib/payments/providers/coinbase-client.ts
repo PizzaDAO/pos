@@ -16,6 +16,10 @@ export interface CoinbaseCharge {
   code: string;
   hosted_url: string;
   timeline: { status: string }[];
+  /** The fixed price the charge was created for (audit L6: compared on capture). */
+  pricing?: { local?: { amount: string; currency: string } };
+  local_price?: { amount: string; currency: string };
+  metadata?: Record<string, string>;
 }
 
 type ChargeAnswer = { data?: CoinbaseCharge; error?: { message: string } };

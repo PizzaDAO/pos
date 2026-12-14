@@ -7,6 +7,7 @@
  * `index.ts` via `getPosDriver()`.
  */
 import type { OwnerReportBundle } from "@/lib/owner-reports";
+import type { HistoryCursor, HistorySearch, OrderHistoryHead } from "@/lib/orders/history";
 import type {
   AdjustmentPolicy,
   AdjustmentRecord,
@@ -24,6 +25,7 @@ import type {
   Menu,
   LatePaymentMarker,
   Order,
+  OrderChannel,
   OrderFulfillment,
   OrderStatus,
   OrderTotals,
@@ -45,6 +47,9 @@ import type {
   AllergenRow,
   AllergenPublicationRecord,
   AllergenPublishResult,
+  AllergenDisplaySetting,
+  AllergenDisplayChange,
+  LatestAllergens,
   DeliveryPatch,
   DeliveryTransitionResult,
 } from "./payment-types";
@@ -140,6 +145,13 @@ export interface KitchenOrderListOptions {
   limit?: number;
 }
 
+/** The kitchen board's working set (see {@link PosDriver.listKitchenOrders}). */
+export interface KitchenOrderList {
+  orders: Order[];
+  /** More active tickets exist than `limit`: the newest were left off. */
+  overflow: boolean;
+}
+
 export interface OrderPageOptions {
   /** Exclusive keyset cursor. */
   after?: { created_at: string; id: string };
@@ -179,6 +191,26 @@ export interface OrderHeadOptions {
   limit: number;
   /** Default oldest first. */
   newestFirst?: boolean;
+}
+
+/** Filters for {@link PosDriver.listOrderHistory} (all applied in SQL). */
+export interface OrderHistoryOptions {
+  /** Inclusive lower created_at bound (ISO). */
+  from?: string;
+  /** EXCLUSIVE upper created_at bound (ISO). */
+  to?: string;
+  /** Only these channels (omitted = all). */
+  channels?: readonly OrderChannel[];
+  /** Only these statuses (omitted = all but `excludeStatuses`). */
+  statuses?: readonly OrderStatus[];
+  /** Never these statuses. */
+  excludeStatuses?: readonly OrderStatus[];
+  /** Order number / contact name / call-out name / phone (see lib/orders/history). */
+  search?: HistorySearch | null;
+  /** Keyset: only rows strictly after this one, newest first. */
+  before?: HistoryCursor | null;
+  /** 1..200. */
+  limit: number;
 }
 
 export interface PosDriver {
@@ -462,13 +494,15 @@ export interface PosDriver {
    * The kitchen board's working set, filtered in SQL: orders in one of
    * `statuses` updated at/after `activeSince`, plus ANY order updated at/after
    * `updatedSince` (recent voids for the STOP banner). De-duplicated, newest
-   * first, at most `limit` (default and max 500) of each kind.
+   * first, at most `limit` (default and max 500) of each kind. Past the limit
+   * the OLDEST active tickets are kept (they have waited longest) and
+   * `overflow` is set.
    */
   listKitchenOrders(
     tenantId: string,
     locationId: string,
     opts: KitchenOrderListOptions,
-  ): Promise<Order[]>;
+  ): Promise<KitchenOrderList>;
 
   /**
    * Keyset page of a location's orders, OLDEST first by (created_at, id), with
@@ -485,6 +519,18 @@ export interface PosDriver {
    * fields: one query per page. Filters are SQL, not post-filters.
    */
   listOrderHeads(tenantId: string, opts: OrderHeadOptions): Promise<OrderHead[]>;
+
+  /**
+   * One keyset page of a location's order history, NEWEST first by
+   * (created_at, id), header fields only (no item graph). Every filter is SQL
+   * (indexed on tenant, location, channel, created_at): the till's "Orders"
+   * search and its open-orders list (pos.md P1-6, P2-4).
+   */
+  listOrderHistory(
+    tenantId: string,
+    locationId: string,
+    opts: OrderHistoryOptions,
+  ): Promise<OrderHistoryHead[]>;
 
   /** Full order graphs for known ids OF THIS TENANT (filtered in SQL), batch-loaded (order not guaranteed). */
   getOrdersByIds(tenantId: string, ids: string[]): Promise<Order[]>;
@@ -741,6 +787,15 @@ export interface PosDriver {
   upsertPayment(payment: Payment): Promise<Payment>;
 
   /**
+   * Link an onchain USDC tx hash to a tender, CONDITIONALLY (audit P2-11 L5):
+   * only while the tender is still `pending` with no hash. Returns the updated
+   * tender, or null when it no longer qualifies (settled, canceled, or already
+   * linked). A hash already used by another tender throws
+   * `UsdcTxHashReusedError` (`payments_usdc_tx_hash_uq`).
+   */
+  claimUsdcTxHash(paymentId: string, txHash: string): Promise<Payment | null>;
+
+  /**
    * Record an `external`-rail tender ATOMICALLY (one transaction, the order row
    * locked): refuse a voided/abandoned order, report a replay (`exists`), refuse
    * when the order's live tenders no longer match `expect` (`stale`: the caller
@@ -931,6 +986,26 @@ export interface PosDriver {
     tenantId: string,
     id: string,
   ): Promise<AllergenPublicationRecord | null>;
+  /**
+   * The tenant's most recent allergen publication and its rows (the stored
+   * matrix), or null when it never published. Always filtered by `tenantId`
+   * (the service key bypasses RLS).
+   */
+  getLatestAllergens(tenantId: string): Promise<LatestAllergens | null>;
+  /** A location's storefront allergen display setting, or null (never set = off). */
+  getAllergenDisplay(
+    tenantId: string,
+    locationId: string,
+  ): Promise<AllergenDisplaySetting | null>;
+  /**
+   * Turn a location's allergen display on (with the owner's acceptance of the
+   * disclaimer) or off. Turning off keeps the last acceptance on record.
+   */
+  setAllergenDisplay(
+    tenantId: string,
+    locationId: string,
+    change: AllergenDisplayChange,
+  ): Promise<AllergenDisplaySetting>;
 
   /** Persist a validated quote request (idempotent on id). */
   saveQuote(quote: StoredQuote): Promise<void>;
@@ -1435,6 +1510,16 @@ export interface PosDriver {
 
   /** Fetch the delivery for an order, or null. */
   getDeliveryForOrder(orderId: string): Promise<DeliveryRecord | null>;
+
+  /**
+   * The deliveries for many orders in one read (the KDS board), in no
+   * particular order, scoped to `tenantId`. Orders with no delivery (or
+   * another tenant's) are absent.
+   */
+  listDeliveriesForOrders(
+    tenantId: string,
+    orderIds: readonly string[],
+  ): Promise<DeliveryRecord[]>;
 
   /** Fetch a single delivery by id, or null. */
   getDelivery(id: string): Promise<DeliveryRecord | null>;

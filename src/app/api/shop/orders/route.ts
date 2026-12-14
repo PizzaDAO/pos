@@ -46,14 +46,13 @@ import {
   ONLINE_PAYMENT_UNAVAILABLE_MESSAGE,
   anyOnlinePaymentAllowed,
 } from "@/lib/shop/training-online";
-import { DeliveryUnavailableError } from "@/lib/delivery";
+import { deliveryQuoteFailure } from "@/lib/delivery/http";
 import { captureError } from "@/lib/observability";
 import { scheduledFireAt } from "@/lib/kds/fire";
 import {
   canUseOnlineOrdering,
   resolveEntitlements,
 } from "@/lib/saas/entitlements";
-import { DELIVERY_UNAVAILABLE_MESSAGE, UpstreamTimeoutError } from "@/lib/net/timeout";
 
 export const runtime = "nodejs";
 
@@ -363,23 +362,12 @@ export async function POST(request: Request) {
       etaMinutes = quote.etaMinutes ?? null;
       quoteExpiresAt = quote.expiresAt;
     } catch (err) {
-      if (err instanceof DeliveryUnavailableError) {
-        return NextResponse.json(
-          { error: err.message, deliverable: false },
-          { status: 422 },
-        );
-      }
-      // The provider did not answer in time (audit P1-7): a clean 503.
-      if (err instanceof UpstreamTimeoutError) {
-        return NextResponse.json(
-          { error: DELIVERY_UNAVAILABLE_MESSAGE, deliverable: false },
-          { status: 503 },
-        );
-      }
-      return NextResponse.json(
-        { error: err instanceof Error ? err.message : "Delivery quote failed." },
-        { status: 502 },
-      );
+      // Provider error text never reaches the customer (audit P2-6).
+      return deliveryQuoteFailure(err, {
+        scope: "shop-order-delivery-quote",
+        tenantId,
+        locationId,
+      });
     }
   }
 

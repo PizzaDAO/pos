@@ -52,7 +52,7 @@ import {
   isOnlineOrderRail,
   onlineRailAvailable,
 } from "@/lib/payments/online-rails";
-import { cardRailsSimulated } from "@/lib/payments/env";
+import { cardRailsSimulated, inStoreUsdcAvailable } from "@/lib/payments/env";
 import {
   ONLINE_PAYMENT_UNAVAILABLE_CODE,
   ONLINE_PAYMENT_UNAVAILABLE_MESSAGE,
@@ -191,6 +191,18 @@ export async function POST(request: Request) {
           code: "use_terminal_reader",
         },
         { status: 400 },
+      );
+    }
+
+    // Real USDC cannot settle yet (no tx-hash submit route, audit P2-11): a
+    // till must not open a tender that could never be paid.
+    if (body.rail === "crypto_onchain_usdc" && !inStoreUsdcAvailable()) {
+      return NextResponse.json(
+        {
+          error: "USDC payments are not available yet.",
+          code: "usdc_unavailable",
+        },
+        { status: 409 },
       );
     }
   }

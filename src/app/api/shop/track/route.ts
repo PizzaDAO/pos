@@ -12,12 +12,22 @@
  * orders are trackable here (in-store orders 404) so terminal orders are never
  * exposed through the public storefront.
  *
+ * Audit 2026-11-18 pos P2-5: rate-limited per IP and per order; the provider is
+ * pulled at most once per 30 s per delivery (every other poll reads the stored
+ * record); and the delivery is returned as a customer-safe projection
+ * (`toPublicDelivery`), never the raw record.
+ *
  * No env vars required.
  */
 import { NextResponse } from "next/server";
 import { getPosDriver } from "@/lib/db";
-import { refreshDelivery } from "@/lib/delivery/service";
+import {
+  TRACK_REFRESH_MIN_INTERVAL_MS,
+  refreshDelivery,
+} from "@/lib/delivery/service";
+import { toPublicDelivery } from "@/lib/delivery/public";
 import { captureError } from "@/lib/observability";
+import { enforceRateLimit } from "@/lib/security";
 
 export const runtime = "nodejs";
 
@@ -30,6 +40,10 @@ export async function GET(request: Request) {
       { status: 400 },
     );
   }
+  const limited = enforceRateLimit(request, "track", {
+    keys: [`order:${orderId}`],
+  });
+  if (limited) return limited;
 
   const driver = getPosDriver();
   const order = await driver.getOrder(orderId).catch(() => null);
@@ -48,7 +62,9 @@ export async function GET(request: Request) {
   if (delivery) {
     const stored = delivery;
     delivery =
-      (await refreshDelivery(stored.id).catch((err) => {
+      (await refreshDelivery(stored.id, {
+        minIntervalMs: TRACK_REFRESH_MIN_INTERVAL_MS,
+      }).catch((err) => {
         captureError(err, {
           scope: "track-refresh-delivery",
           orderId,
@@ -94,7 +110,7 @@ export async function GET(request: Request) {
         created_at: order.created_at,
         updated_at: order.updated_at,
       },
-      delivery,
+      delivery: delivery ? toPublicDelivery(delivery) : null,
       serverTime: new Date().toISOString(),
     },
     { headers: { "Cache-Control": "no-store" } },

@@ -58,12 +58,16 @@ import type {
   Payment,
   PaymentSessionRow,
   AllergenPublicationRecord,
+  AllergenDisplaySetting,
+  AllergenRow,
+  LatestAllergens,
   PaymentSettings,
   TerminalLocation,
   TerminalReader,
 } from "./payment-types";
 import {
   LiveTenderConflictError,
+  UsdcTxHashReusedError,
   PaymentSessionConflictError,
 } from "./payment-types";
 import { isLiveOrderStatus, isUnpaidOnlineStatus, OrderIdTakenError } from "./menu-types";
@@ -118,7 +122,13 @@ import {
   normaliseRangeBound,
 } from "@/lib/reports";
 import { EMPTY_BUNDLE, type OwnerReportBundle } from "@/lib/owner-reports";
-import { fetchAllPages, mapChunks, safeKeyset } from "./paging";
+import { fetchAllPages, isGuid, isIsoTimestamp, mapChunks, safeKeyset } from "./paging";
+import {
+  phonePattern,
+  textPattern,
+  utcTimestamp,
+  type OrderHistoryHead,
+} from "@/lib/orders/history";
 
 // ---------------------------------------------------------------------------
 // Config + client construction (lazy; never at module load).
@@ -508,6 +518,35 @@ function mapAllergenPublication(r: Row): AllergenPublicationRecord {
   };
 }
 
+function mapAllergenRow(r: Row): AllergenRow {
+  return {
+    target_type: r.target_type as AllergenRow["target_type"],
+    target_id: r.target_id as string,
+    contains: (r.contains as string[] | null) ?? [],
+    may_contain: (r.may_contain as string[] | null) ?? [],
+    tags: (r.tags as string[] | null) ?? [],
+  };
+}
+
+/** PostgREST "table not in the schema cache" or Postgres "undefined_table". */
+export function isMissingRelation(err: { code?: string; message?: string }): boolean {
+  return err.code === "PGRST205" || err.code === "42P01";
+}
+
+function mapAllergenDisplay(r: Row): AllergenDisplaySetting {
+  return {
+    tenant_id: r.tenant_id as string,
+    location_id: r.location_id as string,
+    enabled: r.enabled === true,
+    disclaimer_version: (r.disclaimer_version as string | null) ?? null,
+    accepted_at: (r.accepted_at as string | null) ?? null,
+    accepted_by_user_id: (r.accepted_by_user_id as string | null) ?? null,
+    accepted_by_staff_id: (r.accepted_by_staff_id as string | null) ?? null,
+    accepted_by_label: (r.accepted_by_label as string | null) ?? null,
+    updated_at: r.updated_at as string,
+  };
+}
+
 function mapSubscription(r: Row): Subscription {
   return {
     id: r.id as string,
@@ -730,6 +769,17 @@ export function createSupabaseDriver(config: SupabaseDriverConfig): PosDriver {
       return null;
     }
   }
+
+  /**
+   * Allergen matrices, per instance: tenant -> rows of one publication. Rows
+   * only change with a new publication (a menu import may also drop rows of
+   * deleted targets, which are no longer on the menu), so a hit is reused while
+   * the latest publication id is unchanged and the entry is young.
+   */
+  let allergenTableMissingLogged = false;
+  const ALLERGEN_CACHE_TTL_MS = 5 * 60_000;
+  const ALLERGEN_CACHE_MAX = 200;
+  const allergenCache = new Map<string, { pubId: string; at: number; rows: AllergenRow[] }>();
 
   async function getMenuCached(
     tenantId: string,
@@ -2248,27 +2298,122 @@ export function createSupabaseDriver(config: SupabaseDriverConfig): PosDriver {
           .eq("tenant_id", tenantId)
           .eq("location_id", locationId);
       // Two indexed reads in parallel (status / updated_at), not the last
-      // 1000 orders of history.
+      // 1000 orders of history. Active tickets OLDEST first, one past the
+      // limit: on a busy night the board keeps the tickets that have waited
+      // longest and flags that newer ones were left off.
       const [active, recent] = await Promise.all([
         base()
           .in("status", [...opts.statuses])
           .gte("updated_at", opts.activeSince)
-          .order("created_at", { ascending: false })
-          .order("id", { ascending: false })
-          .range(0, limit - 1),
+          .order("created_at", { ascending: true })
+          .order("id", { ascending: true })
+          .range(0, limit),
         base()
           .gte("updated_at", opts.updatedSince)
           .order("created_at", { ascending: false })
           .order("id", { ascending: false })
           .range(0, limit - 1),
       ]);
-      const rows = unwrap(active) as Row[];
+      const activeRows = unwrap(active) as Row[];
+      const overflow = activeRows.length > limit;
+      const rows = activeRows.slice(0, limit);
       const seen = new Set(rows.map((r) => r.id as string));
+      const statuses = new Set<string>(opts.statuses);
       for (const r of unwrap(recent) as Row[]) {
-        if (!seen.has(r.id as string)) rows.push(r);
+        // An active ticket is the active read's call: one it cut off past the
+        // limit must not come back through the recent read.
+        const isActive =
+          statuses.has(r.status as string) &&
+          Date.parse(String(r.updated_at)) >= Date.parse(opts.activeSince);
+        if (!seen.has(r.id as string) && !isActive) rows.push(r);
       }
       rows.sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
-      return readOrderRows(rows);
+      return { orders: await readOrderRows(rows), overflow };
+    },
+
+    async listOrderHistory(tenantId, locationId, opts) {
+      const limit = Math.min(Math.max(opts.limit, 1), 200);
+      if (opts.before && (!isIsoTimestamp(opts.before.created_at) || !isGuid(opts.before.id))) {
+        throw new Error("invalid keyset cursor");
+      }
+      // The search term is sanitized by parseHistorySearch (letters, digits,
+      // spaces, ' and - only), so it cannot break out of the or() tree.
+      const p = opts.search ? textPattern(opts.search) : null;
+      if (p && /[,.:()"\\%]/.test(p)) throw new Error("unsanitized search term");
+      const digits =
+        opts.search?.digits && /^\d+$/.test(opts.search.digits) ? opts.search.digits : null;
+
+      const run = async (withPhone: boolean) => {
+        // tenant + location first: the (tenant_id, location_id, channel,
+        // created_at desc, id desc) index (20261203000100_order_history_index).
+        let q = sb
+          .from("orders")
+          .select(
+            "id,tenant_id,location_id,status,channel,currency,order_number,totals,discount_cents,fulfillment,core_ext,created_at",
+          )
+          .eq("tenant_id", tenantId)
+          .eq("location_id", locationId);
+        if (opts.from) q = q.gte("created_at", opts.from);
+        if (opts.to) q = q.lt("created_at", opts.to);
+        if (opts.channels) q = q.in("channel", [...opts.channels]);
+        if (opts.statuses) q = q.in("status", [...opts.statuses]);
+        if (opts.excludeStatuses?.length) {
+          q = q.not("status", "in", `(${opts.excludeStatuses.join(",")})`);
+        }
+        let search: string | null = null;
+        if (p) {
+          const terms = [
+            `order_number.ilike.${p}`,
+            `fulfillment->contact->>name.ilike.${p}`,
+            `core_ext->>callout_name.ilike.${p}`,
+          ];
+          // The phone with its non-digits stripped: the computed column
+          // contact_phone_digits(orders) (20261203000110_contact_phone_digits).
+          if (digits && withPhone) terms.push(`contact_phone_digits.like.${phonePattern(digits)}`);
+          search = `or(${terms.join(",")})`;
+        }
+        if (opts.before) {
+          const c = utcTimestamp(opts.before.created_at);
+          const id = opts.before.id;
+          const s = search ? `,${search}` : "";
+          q = q.or(`and(created_at.lt.${c}${s}),and(created_at.eq.${c},id.lt.${id}${s})`);
+        } else if (search) {
+          q = q.or(search.slice(3, -1));
+        }
+        return unwrap(
+          await q
+            .order("created_at", { ascending: false })
+            .order("id", { ascending: false })
+            .limit(limit),
+        ) as Row[];
+      };
+
+      let rows: Row[];
+      try {
+        rows = await run(true);
+      } catch (err) {
+        // Before the contact_phone_digits migration is applied the phone term
+        // fails: search without it rather than fail the whole search.
+        if (!digits) throw err;
+        captureError(err, { scope: "order-history.phone-search" });
+        rows = await run(false);
+      }
+      return rows.map(
+        (r): OrderHistoryHead => ({
+          id: r.id as string,
+          tenant_id: r.tenant_id as string,
+          location_id: r.location_id as string,
+          status: r.status as OrderStatus,
+          channel: r.channel as OrderHistoryHead["channel"],
+          currency: r.currency as string,
+          order_number: r.order_number as string,
+          totals: r.totals as OrderTotals,
+          discount_cents: (r.discount_cents as number | null) ?? 0,
+          fulfillment: (r.fulfillment as OrderHistoryHead["fulfillment"] | null) ?? undefined,
+          core_ext: (r.core_ext as OrderHistoryHead["core_ext"] | null) ?? null,
+          created_at: r.created_at as string,
+        }),
+      );
     },
 
     async listOrderHeads(tenantId, opts) {
@@ -2712,6 +2857,26 @@ export function createSupabaseDriver(config: SupabaseDriverConfig): PosDriver {
       };
     },
 
+    async claimUsdcTxHash(paymentId, txHash) {
+      // Conditional: only a still-pending tender with no hash is linked.
+      const res = await sb
+        .from("payments")
+        .update({
+          crypto_tx_hash: txHash,
+          crypto_chain: "base",
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", paymentId)
+        .eq("status", "pending")
+        .is("crypto_tx_hash", null)
+        .select();
+      if (res.error?.message.includes("payments_usdc_tx_hash_uq")) {
+        throw new UsdcTxHashReusedError();
+      }
+      const rows = unwrap(res) as Row[];
+      return rows[0] ? mapPayment(rows[0]) : null;
+    },
+
     async upsertPayment(payment) {
       const existing = unwrap(
         await sb
@@ -2759,6 +2924,10 @@ export function createSupabaseDriver(config: SupabaseDriverConfig): PosDriver {
         res.error?.message.includes("payments_one_live_terminal")
       ) {
         throw new LiveTenderConflictError();
+      }
+      // One onchain USDC tx pays one tender (payments_usdc_tx_hash_uq).
+      if (res.error?.message.includes("payments_usdc_tx_hash_uq")) {
+        throw new UsdcTxHashReusedError();
       }
       return mapPayment(unwrap(res) as Row);
     },
@@ -3109,6 +3278,89 @@ export function createSupabaseDriver(config: SupabaseDriverConfig): PosDriver {
           .maybeSingle(),
       ) as Row | null;
       return r ? mapAllergenPublication(r) : null;
+    },
+
+    async getLatestAllergens(tenantId): Promise<LatestAllergens | null> {
+      const p = unwrap(
+        await sb
+          .from("menu_allergen_publications")
+          .select("*")
+          .eq("tenant_id", tenantId)
+          .order("published_at", { ascending: false })
+          .order("id", { ascending: false })
+          .limit(1)
+          .maybeSingle(),
+      ) as Row | null;
+      if (!p) return null;
+      const publication = mapAllergenPublication(p);
+      const hit = allergenCache.get(tenantId);
+      if (hit && hit.pubId === publication.id && Date.now() - hit.at < ALLERGEN_CACHE_TTL_MS) {
+        return { publication, rows: structuredClone(hit.rows) };
+      }
+      const rows = (
+        await fetchAllPages<Row>(async (from, to) =>
+          unwrap(
+            await sb
+              .from("menu_allergen_rows")
+              .select("*")
+              .eq("tenant_id", tenantId)
+              .eq("publication_id", publication.id)
+              .order("target_type")
+              .order("target_id")
+              .range(from, to),
+          ) as Row[],
+        )
+      ).map(mapAllergenRow);
+      allergenCache.delete(tenantId);
+      if (allergenCache.size >= ALLERGEN_CACHE_MAX) {
+        const oldest = allergenCache.keys().next().value;
+        if (oldest !== undefined) allergenCache.delete(oldest);
+      }
+      allergenCache.set(tenantId, { pubId: publication.id, at: Date.now(), rows: structuredClone(rows) });
+      return { publication, rows };
+    },
+
+    async getAllergenDisplay(tenantId, locationId) {
+      const res = await sb
+        .from("location_allergen_display")
+        .select("*")
+        .eq("tenant_id", tenantId)
+        .eq("location_id", locationId)
+        .maybeSingle();
+      // Migration not applied yet: silently "off" (logged once per instance).
+      if (res.error && isMissingRelation(res.error)) {
+        if (!allergenTableMissingLogged) {
+          allergenTableMissingLogged = true;
+          console.warn(
+            "[allergens] location_allergen_display is missing (migration 20261204000600 not applied); allergen display is off",
+          );
+        }
+        return null;
+      }
+      const r = unwrap(res) as Row | null;
+      return r ? mapAllergenDisplay(r) : null;
+    },
+
+    async setAllergenDisplay(tenantId, locationId, change) {
+      // Upsert writes only the given columns on conflict: turning off keeps
+      // the last acceptance on record.
+      const r = unwrap(
+        await sb
+          .from("location_allergen_display")
+          .upsert(
+            {
+              tenant_id: tenantId,
+              location_id: locationId,
+              enabled: change.enabled,
+              updated_at: nowIso(),
+              ...(change.enabled ? change.acceptance : {}),
+            },
+            { onConflict: "tenant_id,location_id" },
+          )
+          .select()
+          .single(),
+      ) as Row;
+      return mapAllergenDisplay(r);
     },
 
     async saveQuote(quote) {
@@ -3897,6 +4149,28 @@ export function createSupabaseDriver(config: SupabaseDriverConfig): PosDriver {
             .limit(limit),
         ) as Row[]
       ).map(mapDelivery);
+    },
+
+    async listDeliveriesForOrders(tenantId, orderIds) {
+      if (orderIds.length === 0) return [];
+      // One read per 100 orders (chunked to keep the URL short), not one per
+      // order. Tenant-scoped as defense in depth: the ids come from the
+      // tenant's own board, but a stray id can never surface another tenant's row.
+      const chunks = await mapChunks([...new Set(orderIds)], 100, (chunk) =>
+        fetchAllPages<Row>(async (from, to) =>
+          unwrap(
+            await sb
+              .from("deliveries")
+              .select("*")
+              .eq("tenant_id", tenantId)
+              .in("order_id", chunk)
+              .order("order_id")
+              .order("id")
+              .range(from, to),
+          ) as Row[],
+        ),
+      );
+      return chunks.flat().map(mapDelivery);
     },
 
     async getDeliveryForOrder(orderId) {

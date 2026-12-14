@@ -13,8 +13,9 @@ import { NextResponse } from "next/server";
 import { getPosDriver, type MembershipRole, type Staff } from "@/lib/db";
 import type { SessionUser } from "@/lib/auth/session";
 import { requireTenantRole } from "@/lib/auth/api";
-import { effectiveTerminalRole } from "@/lib/auth/active-staff";
+import { effectiveTerminalRole, requiresPinStaff } from "@/lib/auth/active-staff";
 import { sessionRoleIn } from "@/lib/auth/tenant-guard";
+import { requireAdminRole } from "@/lib/auth/admin-gate";
 import { isValidPinFormat } from "@/lib/auth/pin";
 import { attemptStaffPin } from "@/lib/auth/pin-attempt";
 import type { AdjustmentKind, AdjustmentPolicy } from "@/lib/db/adjustment-types";
@@ -27,11 +28,20 @@ export interface TillActor {
   staff: Staff | null;
 }
 
+/**
+ * Where an adjustment comes from: the till (the PIN-switched staff member acts)
+ * or the back office's "Orders" view (pos.md P1-6), where the actor is the
+ * owner/manager who unlocked /admin with their PIN (see admin-gate).
+ */
+export type ActorSource = "till" | "admin";
+
 /** Resolve the acting till user (owner | manager | cashier) for a tenant. */
 export async function resolveTillActor(
   request: Request,
   tenantId: string,
+  source: ActorSource = "till",
 ): Promise<{ ok: true; actor: TillActor } | { ok: false; res: NextResponse }> {
+  if (source === "admin") return resolveAdminActor(request, tenantId);
   const auth = await requireTenantRole(tenantId, ["owner", "manager", "cashier"]);
   if (!auth.ok) return auth;
   const active = await effectiveTerminalRole(request, {
@@ -49,6 +59,61 @@ export async function resolveTillActor(
     };
   }
   return { ok: true, actor: { user: auth.user, role: active.role, staff: active.staff } };
+}
+
+/**
+ * The back office's actor: an owner|manager device session of the tenant AND,
+ * in real mode once PINs are in use, a live owner/manager PIN unlock
+ * (`requireAdminRole`, the same gate as every /api/admin route). The unlocked
+ * staff member acts; with no gate in force the device login's role does, and
+ * only an owner or manager may — except when the tenant uses staff PINs at the
+ * till (cashier PINs only, no owner/manager PIN yet): then the back-office gate
+ * is off but a device session alone would be weaker than the till, so the
+ * request is refused (refund at the till, or set an owner/manager PIN).
+ */
+async function resolveAdminActor(
+  request: Request,
+  tenantId: string,
+): Promise<{ ok: true; actor: TillActor } | { ok: false; res: NextResponse }> {
+  const auth = await requireAdminRole(request, tenantId, ["owner", "manager"]);
+  if (!auth.ok) return auth;
+  if (!auth.actor.gated && (await requiresPinStaff(tenantId))) {
+    return {
+      ok: false,
+      res: NextResponse.json(
+        {
+          error:
+            "Refund at the till with your staff PIN, or set an owner or manager PIN to refund from the back office.",
+          code: "staff_pin_required",
+        },
+        { status: 403 },
+      ),
+    };
+  }
+  const role = auth.actor.role;
+  if (role !== "owner" && role !== "manager") {
+    return {
+      ok: false,
+      res: NextResponse.json(
+        { error: "Only an owner or manager can refund from the back office.", code: "manager_required" },
+        { status: 403 },
+      ),
+    };
+  }
+  return { ok: true, actor: { user: auth.user, role, staff: auth.actor.staff } };
+}
+
+/**
+ * A staff member scoped to some locations (`location_ids` non-empty) may only
+ * act on orders of those locations; empty = every location. Null when allowed.
+ */
+export function actorLocationDenied(actor: TillActor, locationId: string): NextResponse | null {
+  const ids = actor.staff?.location_ids;
+  if (!ids?.length || ids.includes(locationId)) return null;
+  return NextResponse.json(
+    { error: "You don't work at this order's location.", code: "location_forbidden" },
+    { status: 403 },
+  );
 }
 
 /** `approval` as sent by the till (validated here). */

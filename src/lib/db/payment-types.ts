@@ -197,6 +197,28 @@ export class LiveTenderConflictError extends Error {
   }
 }
 
+/**
+ * An onchain USDC tx hash already pays another tender (audit P2-11 L5: the
+ * `payments_usdc_tx_hash_uq` unique index; the mock driver enforces the same
+ * rule). One transfer can never settle two payments. Maps to HTTP 409.
+ */
+export class UsdcTxHashReusedError extends Error {
+  readonly code = "usdc_tx_hash_reused";
+  constructor() {
+    super("That transaction was already used for another payment.");
+    this.name = "UsdcTxHashReusedError";
+  }
+}
+
+/** Whether a tender's USDC tx hash is held by the unique index (real USDC only). */
+export function holdsUsdcTxHash(p: {
+  rail: string;
+  simulated: boolean;
+  crypto_tx_hash: string | null;
+}): boolean {
+  return p.rail === "crypto_onchain_usdc" && !p.simulated && !!p.crypto_tx_hash;
+}
+
 /** Rails limited to one live tender per order (mirrors the unique index). */
 export const ONE_LIVE_TENDER_RAILS: readonly string[] = [
   "stripe_online",
@@ -430,6 +452,43 @@ export interface AllergenPublicationRecord {
   published_by: string | null;
   published_at: string;
 }
+
+/** The latest allergen publication of a tenant with its rows. */
+export interface LatestAllergens {
+  publication: AllergenPublicationRecord;
+  rows: AllergenRow[];
+}
+
+/**
+ * Per-location storefront allergen display (`location_allergen_display`). Off
+ * unless an owner turned it on after accepting the disclaimer whose version is
+ * `disclaimer_version` (who and when below).
+ */
+export interface AllergenDisplaySetting {
+  tenant_id: string;
+  location_id: string;
+  enabled: boolean;
+  disclaimer_version: string | null;
+  accepted_at: string | null;
+  accepted_by_user_id: string | null;
+  accepted_by_staff_id: string | null;
+  accepted_by_label: string | null;
+  updated_at: string;
+}
+
+/** A change to {@link AllergenDisplaySetting}. Turning on carries an acceptance. */
+export type AllergenDisplayChange =
+  | { enabled: false }
+  | {
+      enabled: true;
+      acceptance: {
+        disclaimer_version: string;
+        accepted_at: string;
+        accepted_by_user_id: string | null;
+        accepted_by_staff_id: string | null;
+        accepted_by_label: string;
+      };
+    };
 
 export type AllergenPublishResult =
   | { outcome: "ok" | "replay"; publication: AllergenPublicationRecord }

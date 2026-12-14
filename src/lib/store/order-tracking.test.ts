@@ -18,6 +18,7 @@ import { UpstreamTimeoutError } from "@/lib/net/timeout";
 
 const refreshDelivery = vi.fn();
 vi.mock("@/lib/delivery/service", () => ({
+  TRACK_REFRESH_MIN_INTERVAL_MS: 30_000,
   refreshDelivery: (...a: unknown[]) => refreshDelivery(...a),
 }));
 
@@ -127,9 +128,11 @@ describe("/api/shop/track when the delivery provider fails", () => {
       );
       expect(res.status).toBe(200);
       const body = await res.json();
-      expect(body.delivery.id).toBe(rec.id);
       expect(body.delivery.status).toBe("dispatched");
-      expect(refreshDelivery).toHaveBeenCalledWith(rec.id);
+      expect(body.delivery.eta_minutes).toBe(rec.eta_minutes);
+      expect(refreshDelivery).toHaveBeenCalledWith(rec.id, {
+        minIntervalMs: 30_000,
+      });
     });
   }
 });

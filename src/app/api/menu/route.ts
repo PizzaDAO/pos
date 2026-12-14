@@ -18,6 +18,7 @@ import { NextResponse } from "next/server";
 import { getPosDriver } from "@/lib/db";
 import { requireTenantAccess } from "@/lib/auth/tenant-guard";
 import { availabilityFromOverrides } from "@/lib/menu-availability";
+import { menuAllergens, readAllergenDisplay } from "@/lib/allergens/load";
 
 export const runtime = "nodejs";
 
@@ -38,15 +39,19 @@ export async function GET(request: Request) {
     );
   }
 
-  const [menu, settings, paymentSettings, overrides] = await Promise.all([
+  const [menu, settings, paymentSettings, overrides, allergenSetting] = await Promise.all([
     driver.getMenu(tenantId, locationId, { includeUnavailable: true }),
     driver.getStoreSettings(tenantId, locationId),
     driver.getPaymentSettings(tenantId, locationId),
     driver.listOverrides(tenantId, locationId),
+    readAllergenDisplay(driver, tenantId, locationId),
   ]);
+  // Read-only at the till; same per-location switch as the storefront (W6).
+  const allergens = await menuAllergens(driver, tenantId, locationId, menu, allergenSetting);
 
   return NextResponse.json({
     menu,
+    ...(allergens ? { allergens } : {}),
     unavailable: availabilityFromOverrides(overrides),
     settings,
     paymentSettings,
